@@ -15,8 +15,55 @@ const MAX_PLAYERS = 28;
 const MAX_MSG = 8192;
 
 function r2(v) {
+  if (!Number.isFinite(v)) return 0;
   return Math.round(v * 100) / 100;
 }
+
+function normalizeAngle(a) {
+  if (!Number.isFinite(a)) return 0;
+  const t = Math.atan2(Math.sin(a), Math.cos(a));
+  return Number.isFinite(t) ? t : 0;
+}
+
+// İstemcinin gönderdiği konum adımını engellere karşı alt adımlarla doğrular.
+function sweepMove(fromX, fromZ, toX, toZ, radius) {
+  const dx = toX - fromX;
+  const dz = toZ - fromZ;
+  const dist = Math.hypot(dx, dz);
+  const steps = Math.max(1, Math.ceil(dist / 0.35));
+  let x = fromX;
+  let z = fromZ;
+  for (let i = 0; i < steps; i++) {
+    const col = resolveObstacleCollisions(x + dx / steps, z + dz / steps, radius);
+    x = col.x;
+    z = col.z;
+  }
+  return { x, z };
+}
+
+// Mesaj tipine göre saniyelik üst sınırlar: tek istemci oda yayınlarını
+// veya oyun döngüsünü boğamaz.
+const TYPE_LIMITS = {
+  input: 40,
+  veh: 30,
+  shoot: 30,
+  ping: 2,
+  vehReset: 1,
+  enter: 4,
+  exit: 4,
+  reload: 6,
+  switchWeapon: 6,
+  weapon: 6,
+  redeploy: 1,
+  respawn: 4,
+  chat: 10,
+  leave: 2,
+  join: 2,
+};
+const GAMEPLAY_TYPES = new Set([
+  'input', 'shoot', 'reload', 'switchWeapon', 'weapon', 'enter', 'exit',
+  'veh', 'vehReset', 'redeploy', 'respawn',
+]);
 
 function num(v, fallback = 0) {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
@@ -205,13 +252,15 @@ export class Game {
   }
 
   onMessage(ws, raw) {
-    if (raw.length > MAX_MSG) return;
     const now = Date.now();
     if (!ws.rateWindowStart || now - ws.rateWindowStart > 1000) {
       ws.rateWindowStart = now;
       ws.rateCount = 0;
+      ws.typeCounts = {};
     }
+    // Boyut kontrolünden önce say: büyük çerçeveler de bütçeyi tüketmeli.
     if (++ws.rateCount > 90) return;
+    if (raw.length > MAX_MSG) return;
 
     let msg;
     try {
@@ -220,17 +269,26 @@ export class Game {
       return;
     }
     if (!msg || typeof msg.t !== 'string') return;
+    const limit = TYPE_LIMITS[msg.t];
+    if (limit !== undefined) {
+      const used = ws.typeCounts[msg.t] || 0;
+      if (used >= limit) return;
+      ws.typeCounts[msg.t] = used + 1;
+    }
 
     if (msg.t === 'join') {
       this.onJoin(ws, msg);
       return;
     }
     if (msg.t === 'ping') {
-      this.sendRaw(ws, { t: 'pong', time: msg.time, now: Date.now() });
+      const t = typeof msg.time === 'number' && Number.isFinite(msg.time) ? msg.time : 0;
+      this.sendRaw(ws, { t: 'pong', time: t, now: Date.now() });
       return;
     }
     const p = ws.player;
     if (!p) return;
+    // Maç bitti ekranında yalnızca sohbet ve ayrılma işlenir.
+    if (this.match.over && GAMEPLAY_TYPES.has(msg.t)) return;
 
     switch (msg.t) {
       case 'input':
@@ -553,6 +611,7 @@ export class Game {
     p.swim = false;
     p.spawnProtectUntil = Date.now() + PLAYER.spawnProtect * 1000;
     p.respawnAt = 0;
+    p.moveBudget = 2.0;
     p.lastInputAt = Date.now();
     if (weapon.id === 'pistol') this.ensurePersonalScooter(p);
     else this.cleanupPersonalScooter(p);
@@ -630,35 +689,58 @@ export class Game {
   onInput(p, msg) {
     if (!p.alive) return;
     const now = Date.now();
-    p.yaw = num(msg.yaw, p.yaw);
+    p.yaw = normalizeAngle(num(msg.yaw, p.yaw));
     p.pitch = clamp(num(msg.pitch, p.pitch), -1.52, 1.52);
     p.aim = !!msg.aim;
-    p.moving = !!msg.moving;
     p.sprint = !!msg.sprint;
     p.crouch = !!msg.crouch;
-    p.vx = clamp(num(msg.vx, 0), -40, 40);
-    p.vz = clamp(num(msg.vz, 0), -40, 40);
-    p.vy = clamp(num(msg.vy, 0), -60, 30);
-    if (p.inVehicle) return;
+    if (p.inVehicle) {
+      p.moving = false;
+      p.vx = 0;
+      p.vz = 0;
+      return;
+    }
 
-    const dt = clamp((now - p.lastInputAt) / 1000, 0.016, 0.3);
+    // Gerçek geçen süreye göre biriken hareket bütçesi: sabit tolerans ve
+    // 16 ms tabanı yüksek frekanslı paketlerle saniyede yüzlerce metreye
+    // çıkıyordu; bütçe tüketimi paket sıklığından bağımsız olarak hızı sınırlar.
+    const dt = clamp((now - (p.lastInputAt || now)) / 1000, 0, 0.3);
     p.lastInputAt = now;
+    const prevX = p.x;
+    const prevZ = p.z;
     const nx = num(msg.x, p.x);
     const ny = num(msg.y, p.y);
     const nz = num(msg.z, p.z);
-    const d = Math.hypot(nx - p.x, nz - p.z);
+    const d = Math.hypot(nx - prevX, nz - prevZ);
     const speedMult = p.weapon === 'knife' ? 1.15 : 1;
-    const maxStep = ((p.sprint ? PLAYER.sprintSpeed : PLAYER.walkSpeed) * speedMult + 4.5) * dt + 2.5;
-    if (d > maxStep || Math.abs(nx) > 800 || Math.abs(nz) > 800) {
-      this.sendTo(p, { t: 'correct', x: p.x, y: p.y, z: p.z });
+    const maxSpeed = (p.sprint ? PLAYER.sprintSpeed : PLAYER.walkSpeed) * speedMult;
+    p.moveBudget = Math.min(3.0, (p.moveBudget ?? 2.0) + maxSpeed * 1.25 * dt);
+    if (d > p.moveBudget || Math.abs(nx) > 800 || Math.abs(nz) > 800) {
+      this.sendTo(p, { t: 'correct', x: r2(p.x), y: r2(p.y), z: r2(p.z) });
       return;
     }
-    const col = resolveObstacleCollisions(nx, nz, PLAYER.radius);
+    p.moveBudget -= d;
+    const col = sweepMove(prevX, prevZ, nx, nz, PLAYER.radius);
     p.x = col.x;
     p.z = col.z;
     const ground = heightAt(p.x, p.z);
-    p.y = clamp(ny, ground - 0.6, ground + 18);
+    const prevY = Number.isFinite(p.y) ? p.y : ground;
+    // Dikey konum: zıplama/düşüş fiziğiyle tutarlı iniş/çıkış; zemin altına
+    // gömülme veya anında metrelerce yükselme kabul edilmez.
+    const maxRise = 13 * dt + 0.25;
+    const maxFall = 45 * dt + 0.6;
+    const yMin = Math.max(ground - 0.6, prevY - maxFall);
+    const yMax = Math.max(yMin, Math.min(ground + 2.2, prevY + maxRise));
+    p.y = clamp(ny, yMin, yMax);
     p.swim = ground < WORLD.waterLevel - 0.9 && p.y < WORLD.waterLevel + 0.6;
+    // Hareket/nişan durumu sunucuda gerçek yer değiştirmeden türetilir; istemci
+    // "duruyorum" diyerek hareket saçılma cezasını atlatamaz.
+    const realSpeed = Math.hypot(p.x - prevX, p.z - prevZ) / dt;
+    p.vx = clamp((p.x - prevX) / dt, -40, 40);
+    p.vz = clamp((p.z - prevZ) / dt, -40, 40);
+    p.vy = clamp((p.y - prevY) / dt, -60, 30);
+    p.moving = realSpeed > 0.6;
+    if (!p.moving) p.sprint = false;
   }
 
   eyePos(p) {
@@ -928,6 +1010,12 @@ export class Game {
     p.seat = seat;
     p.crouch = false;
     p.aim = false;
+    p.moving = false;
+    p.sprint = false;
+    p.vx = 0;
+    p.vz = 0;
+    v.lastUpdate = Date.now();
+    v.moveBudget = 3.0;
     this.syncOccupant(p);
     this.sendTo(p, { t: 'entered', vehicle: this.vehicleSnapshot(v), seat });
     if (seat === 0) this.sendTo(p, { t: 'control', vid: v.id });
@@ -954,10 +1042,16 @@ export class Game {
       for (const side of [1.4, -1.4, 2.2, -2.2]) {
         const x = v.x + sideX * side;
         const z = v.z + sideZ * side;
-        const h = heightAt(x, z);
-        if (h > 0.5) return { x, y: h + 0.1, z };
+        const col = resolveObstacleCollisions(x, z, PLAYER.radius);
+        // Engel içine itilen nokta kabul edilmez; başka yan veya güvenli konum denenir.
+        if (Math.hypot(col.x - x, col.z - z) > 0.05) continue;
+        const h = heightAt(col.x, col.z);
+        if (h > 0.5 && !isBlocked(col.x, col.z, PLAYER.radius)) return { x: col.x, y: h + 0.1, z: col.z };
       }
-      return { x: v.x + 1.2, y: heightAt(v.x + 1.2, v.z) + 0.1, z: v.z };
+      const fallback = resolveObstacleCollisions(v.x + 1.2, v.z, PLAYER.radius);
+      const h = heightAt(fallback.x, fallback.z);
+      if (h > 0.5) return { x: fallback.x, y: h + 0.1, z: fallback.z };
+      return { x: v.x, y: heightAt(v.x, v.z) + 0.1, z: v.z };
     }
     const land = this.findLandNear(v.x, v.z, 70);
     if (land) return land;
@@ -1030,6 +1124,7 @@ export class Game {
     p.vx = 0;
     p.vy = 0;
     p.vz = 0;
+    p.moveBudget = 1.5;
     p.lastInputAt = Date.now();
     this.sendTo(p, { t: 'exited', pos: spot, vehicle: this.vehicleSnapshot(v) });
     this.broadcast({ t: 'vehExit', vid: v.id, player: p.id });
@@ -1066,20 +1161,35 @@ export class Game {
     const v = this.vehicle(p.inVehicle);
     if (!v || v.driver !== p.id) return;
     const now = Date.now();
-    const dt = clamp((now - (v.lastUpdate || now)) / 1000, 0.03, 0.3);
+    const dt = clamp((now - (v.lastUpdate || now)) / 1000, 0, 0.5);
     v.lastUpdate = now;
     const x = num(msg.x, v.x);
     const z = num(msg.z, v.z);
     if (Math.abs(x) > 780 || Math.abs(z) > 780) return;
+    const maxSpeed = VEHICLES[v.type].boostSpeed || VEHICLES[v.type].maxSpeed;
+    // Zamanla biriken mesafe bütçesi: paket sıklığından bağımsız olarak gerçek
+    // araç hızının biraz üstünde kalır; anlık ışınlanma/duvar geçişi engellenir.
+    v.moveBudget = Math.min(4.5, (v.moveBudget ?? 2.0) + maxSpeed * 1.3 * dt);
     const d = Math.hypot(x - v.x, z - v.z);
-    const maxStep = VEHICLES[v.type].maxSpeed * dt * 2.6 + 5;
-    if (d > maxStep) {
+    if (d > v.moveBudget) {
       this.sendTo(p, { t: 'vehCorrect', vehicle: this.vehicleSnapshot(v) });
       return;
     }
-    v.x = x;
-    v.z = z;
-    v.ry = num(msg.ry, v.ry);
+    // Arazi kısıtı: scooter suya, tekne karaya taşınamaz.
+    if (v.type === 'scooter') {
+      if (heightAt(x, z) < 0.2) {
+        this.sendTo(p, { t: 'vehCorrect', vehicle: this.vehicleSnapshot(v) });
+        return;
+      }
+    } else if (terrainHeightAt(x, z) > 0.6) {
+      this.sendTo(p, { t: 'vehCorrect', vehicle: this.vehicleSnapshot(v) });
+      return;
+    }
+    const col = sweepMove(v.x, v.z, x, z, VEHICLES[v.type].radius * 0.7);
+    v.moveBudget -= d;
+    v.x = col.x;
+    v.z = col.z;
+    v.ry = normalizeAngle(num(msg.ry, v.ry));
     v.rx = clamp(num(msg.rx, 0), -0.6, 0.6);
     v.rz = clamp(num(msg.rz, 0), -0.6, 0.6);
     const maxAllowedSpeed = (VEHICLES[v.type].boostSpeed || VEHICLES[v.type].maxSpeed) + 2;
@@ -1107,6 +1217,10 @@ export class Game {
     if (!p.inVehicle) return;
     const v = this.vehicle(p.inVehicle);
     if (!v || v.driver !== p.id) return;
+    const now = Date.now();
+    // Sıfırlama spam'i ile ışınlanma ve yayın fırtınasını önle.
+    if (now - (v.lastResetAt || 0) < 4000) return;
+    v.lastResetAt = now;
     if (v.type === 'boat') {
       // Tekneyi yakın su noktasına düzelt (tüm haritayı ışınlamadan).
       let found = false;
@@ -1134,13 +1248,18 @@ export class Game {
     v.rx = 0;
     v.rz = 0;
     v.speed = 0;
+    v.moveBudget = 2.0;
+    v.lastUpdate = now;
     for (const id of [v.driver, v.passenger, v.passenger2]) {
       const occ = this.players.get(id);
       if (occ) this.syncOccupant(occ);
     }
     const snap = this.vehicleSnapshot(v);
     this.sendTo(p, { t: 'vehCorrect', vehicle: snap, reset: true });
-    this.broadcast({ t: 'vehState', vehicle: snap }, p.id);
+    if (now - (v.broadcastAt || 0) > 80) {
+      v.broadcastAt = now;
+      this.broadcast({ t: 'vehState', vehicle: snap }, p.id);
+    }
   }
 
   // --- Bölgeler -----------------------------------------------------------
@@ -1433,12 +1552,14 @@ export class Game {
       if (p.reloadingUntil && now >= p.reloadingUntil) this.completeReload(p);
       if (p.spawnProtectUntil && now > p.spawnProtectUntil) p.spawnProtectUntil = 0;
       if (!p.alive) {
-        if (p.bot && now >= p.respawnAt) this.respawnPlayer(p, randomBotWeapon());
-        else if (!p.bot && p.respawnAt && now > p.respawnAt + 20000) this.respawnPlayer(p);
+        if (!this.match.over) {
+          if (p.bot && now >= p.respawnAt) this.respawnPlayer(p, randomBotWeapon());
+          else if (!p.bot && p.respawnAt && now > p.respawnAt + 20000) this.respawnPlayer(p);
+        }
         continue;
       }
       if (p.bot) {
-        botTick(this, p, now, dt);
+        if (!this.match.over) botTick(this, p, now, dt);
       } else if (p.inVehicle) {
         this.syncOccupant(p);
       } else if (now - p.lastInputAt > 2500) {

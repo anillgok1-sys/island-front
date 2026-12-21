@@ -5,7 +5,7 @@ import {
   ZONES, heightAt, terrainHeightAt, slopeAt, fbm, mulberry32,
   TREES, PALMS, ROCKS, BUSHES, GRASS, STRUCTURES,
 } from '/shared/map.js';
-import { createTextureLibrary, createEnvironmentMap, createGrassCardTexture, createWaterTextures } from './textures.js';
+import { createTextureLibrary, createEnvironmentMap, createGrassCardTexture, createLeafCardTexture, createWaterTextures } from './textures.js';
 
 const SUN_DIR = new THREE.Vector3(0.55, 0.72, 0.42).normalize();
 const SUN_OFFSET = SUN_DIR.clone().multiplyScalar(260);
@@ -171,6 +171,39 @@ function createGrassCardGeo() {
       idx.push(a, b, c, b, d, c);
       idx.push(a, c, b, b, c, d);
     }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function createLeafCardGeo() {
+  // Üç düzlemin çapraz kesişimi: her yönden dolgun görünen alpha-testli yaprak kümesi.
+  const pos = [];
+  const nor = [];
+  const uv = [];
+  const idx = [];
+  const angles = [0, Math.PI / 3, (2 * Math.PI) / 3];
+  for (const ang of angles) {
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    const base = pos.length / 3;
+    const corners = [
+      [-0.5, -0.5, 0, 0],
+      [0.5, -0.5, 1, 0],
+      [0.5, 0.5, 1, 1],
+      [-0.5, 0.5, 0, 1],
+    ];
+    for (const [x, y, u, v] of corners) {
+      pos.push(x * ca, y, -x * sa);
+      nor.push(sa, 0, ca);
+      uv.push(u, v);
+    }
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -363,7 +396,7 @@ function createSculptedRockGeo(variant = 0) {
 }
 
 export class World {
-  constructor(scene, renderer) {
+  constructor(scene, renderer, textureLibrary = null) {
     this.scene = scene;
     this.renderer = renderer;
     this.time = 0;
@@ -376,10 +409,16 @@ export class World {
     this.grassMesh = null;
     this.pointLights = [];
     this.geoCache = new Map();
+    this.materialKinds = new WeakMap();
+    this.reflectiveMeshes = [];
+    this.leafCards = null;
+    this.csm = null;
+    this.csmMaterials = new WeakSet();
 
     const maxAniso = Math.min(16, renderer?.capabilities?.getMaxAnisotropy?.() || 8);
     this.maxAniso = maxAniso;
-    const lib = createTextureLibrary(maxAniso);
+    const lib = textureLibrary || createTextureLibrary(maxAniso);
+    this.texSource = lib.source || 'procedural';
     this.texSets = lib.sets;
     this.macroMap = lib.macroMap;
     this.detailMap = lib.detailMap;
@@ -439,6 +478,7 @@ export class World {
     }
     const mat = new THREE.MeshStandardMaterial(params);
     this.materialCache.set(key, mat);
+    this.materialKinds.set(mat, texture || null);
     return mat;
   }
 
@@ -470,6 +510,7 @@ export class World {
       dithering: true,
     });
     this.materialCache.set(key, mat);
+    this.materialKinds.set(mat, kind);
     return mat;
   }
 
@@ -512,7 +553,75 @@ export class World {
     const fill = new THREE.DirectionalLight(0xa7bdd2, 0.16);
     fill.position.set(-130, 90, -150);
     this.scene.add(fill);
+    this.fill = fill;
     this.shadowExtent = 95;
+  }
+
+  // Normal kalitede güneş gölgeleri cascade haritalarıyla (CSM) hesaplanır:
+  // yakın cascade keskin, uzak cascade geniş alanı kapsar; menüde tüm ada,
+  // oyunda oyuncunun çevresi aynı anda yüksek çözünürlüklü gölgelenir.
+  async setupCascadedShadows(camera) {
+    if (this.csm) return;
+    const { CSM } = await import('/vendor/jsm/csm/CSM.js');
+    const csm = new CSM({
+      camera,
+      parent: this.scene,
+      cascades: 2,
+      maxFar: 900,
+      mode: 'practical',
+      shadowMapSize: 2048,
+      lightDirection: SUN_DIR.clone().negate(),
+      lightIntensity: 2.35,
+      lightNear: 1,
+      lightFar: 1400,
+      lightMargin: 140,
+      shadowBias: -0.00035,
+    });
+    for (const light of csm.lights) {
+      light.color.set(SUN_COLOR);
+      light.shadow.normalBias = 0.45;
+      light.shadow.radius = 2.2;
+    }
+    this.csm = csm;
+    // CSM kendi yönlü ışıklarını sahneler; eski güneş/dolgu çift ışık ve çift
+    // gölge üretmemesi için devre dışı bırakılır (IBL + yarım küre ışığı dolguyu korur).
+    this.sun.visible = false;
+    if (this.fill) this.fill.visible = false;
+    this.applyCascadedMaterials(this.scene);
+    if (this.quality !== 'normal') this.setCascadedShadowsEnabled(false);
+  }
+
+  // Yeni eklenen (araç/karakter) standart materyallere de CSM'yi uygular.
+  applyCascadedMaterials(root) {
+    const csm = this.csm;
+    if (!csm) return;
+    const install = (mat) => {
+      if (!mat || !mat.isMeshStandardMaterial || this.csmMaterials.has(mat)) return;
+      this.csmMaterials.add(mat);
+      const prev = mat.onBeforeCompile;
+      csm.setupMaterial(mat);
+      const hook = mat.onBeforeCompile;
+      if (typeof prev === 'function') {
+        mat.onBeforeCompile = (shader, renderer) => {
+          hook(shader, renderer);
+          prev(shader, renderer);
+        };
+      }
+      mat.needsUpdate = true;
+    };
+    root.traverse((o) => {
+      if (!o.material) return;
+      if (Array.isArray(o.material)) o.material.forEach(install);
+      else install(o.material);
+    });
+  }
+
+  getReflectiveMeshes() {
+    const out = [];
+    for (const m of this.structureMeshes || []) {
+      if (this.materialKinds.get(m.material) === 'metal') out.push(m);
+    }
+    return out;
   }
 
   // Gölge kamerasının kapsama alanını değiştirir. Menüde tüm ada, oyunda ise
@@ -1040,6 +1149,118 @@ export class World {
       this.treeMeshes.push(m);
     });
 
+    // --- Yaprak Kartları: taç siluetini kıran alpha-testli çapraz kümeler ---
+    const leafCardEntries = [];
+    const cardRand = mulberry32(48271);
+    const cardColor = new THREE.Color();
+    const addLeafCard = (x, y, z, s, hue, sat, light) => {
+      leafCardEntries.push({
+        x, y, z,
+        rx: (cardRand() - 0.5) * 0.9,
+        ry: cardRand() * Math.PI * 2,
+        rz: (cardRand() - 0.5) * 0.9,
+        s,
+        color: cardColor.setHSL(hue, sat, light).clone(),
+      });
+    };
+    leafs.forEach((tree) => {
+      const autumn = cardRand() < 0.1;
+      const hue = autumn ? 0.09 + cardRand() * 0.03 : 0.2 + cardRand() * 0.07;
+      const sat = autumn ? 0.44 : 0.33 + cardRand() * 0.12;
+      const cos = Math.cos(tree.rot);
+      const sin = Math.sin(tree.rot);
+      leafBlobs.forEach((blob) => {
+        const ox = (blob.x * cos - blob.z * sin) * tree.scale;
+        const oz = (blob.x * sin + blob.z * cos) * tree.scale;
+        const cy = tree.y + tree.h * blob.y;
+        for (let k = 0; k < 2; k++) {
+          const a = cardRand() * Math.PI * 2;
+          const rr = blob.r * tree.scale * (0.55 + cardRand() * 0.35);
+          const cs = tree.scale * (1.35 + cardRand() * 0.75);
+          addLeafCard(
+            tree.x + ox + Math.cos(a) * rr,
+            cy + (cardRand() - 0.5) * blob.h * tree.scale * 0.9,
+            tree.z + oz + Math.sin(a) * rr,
+            cs,
+            hue + (cardRand() - 0.5) * 0.02,
+            sat,
+            0.44 + cardRand() * 0.1,
+          );
+        }
+      });
+    });
+    pines.forEach((tree) => {
+      const leanX = (cardRand() - 0.5) * 0.55;
+      const leanZ = (cardRand() - 0.5) * 0.55;
+      const hue = 0.25 + cardRand() * 0.05;
+      const sat = 0.3 + cardRand() * 0.12;
+      pineLayers.forEach((layer) => {
+        for (let k = 0; k < 2; k++) {
+          const a = cardRand() * Math.PI * 2;
+          const rr = layer.r * tree.scale * (0.5 + cardRand() * 0.32);
+          const cs = tree.scale * (1.15 + cardRand() * 0.65);
+          addLeafCard(
+            tree.x + leanX * layer.y + Math.cos(a) * rr,
+            tree.y + tree.h * layer.y + (cardRand() - 0.5) * layer.h * tree.scale * 0.35,
+            tree.z + leanZ * layer.y + Math.sin(a) * rr,
+            cs,
+            hue + (cardRand() - 0.5) * 0.02,
+            sat,
+            0.38 + cardRand() * 0.1,
+          );
+        }
+      });
+    });
+    if (leafCardEntries.length) {
+      const cardGeo = createLeafCardGeo();
+      const cardMat = new THREE.MeshStandardMaterial({
+        map: createLeafCardTexture(),
+        alphaTest: 0.45,
+        transparent: false,
+        side: THREE.DoubleSide,
+        roughness: 0.92,
+        metalness: 0,
+        dithering: true,
+      });
+      this.leafWind = { value: 0 };
+      cardMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uTime = this.leafWind;
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nuniform float uTime;')
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+            #ifdef USE_INSTANCING
+              float lfx = instanceMatrix[3].x;
+              float lfz = instanceMatrix[3].z;
+              float lsway = sin(uTime * 1.7 + lfx * 0.35 + lfz * 0.29) * 0.045
+                          + sin(uTime * 3.1 + lfx * 0.9 - lfz * 0.7) * 0.02;
+              transformed.x += lsway * (uv.y - 0.2);
+              transformed.z += lsway * 0.6 * (uv.y - 0.2);
+            #endif`,
+          );
+      };
+      cardMat.customProgramCacheKey = () => 'leaf-card-wind-v1';
+      const cards = new THREE.InstancedMesh(cardGeo, cardMat, leafCardEntries.length);
+      cards.castShadow = true;
+      cards.receiveShadow = true;
+      dummy.rotation.order = 'YXZ';
+      leafCardEntries.forEach((e, i) => {
+        dummy.position.set(e.x, e.y, e.z);
+        dummy.rotation.set(e.rx, e.ry, e.rz);
+        dummy.scale.set(e.s, e.s * 0.88, e.s);
+        dummy.updateMatrix();
+        cards.setMatrixAt(i, dummy.matrix);
+        cards.setColorAt(i, e.color);
+      });
+      dummy.rotation.order = 'XYZ';
+      cards.instanceMatrix.needsUpdate = true;
+      if (cards.instanceColor) cards.instanceColor.needsUpdate = true;
+      cards.userData.fullCount = leafCardEntries.length;
+      this.scene.add(cards);
+      this.leafCards = cards;
+    }
+
     // --- Kıyı Palmiyeleri (shared/map.js PALMS ile deterministik & çarpışmalı) ---
     const palmTrunkGeo = createSculptedPalmTrunkGeo();
     const palmTrunkMat = this.pbrMaterial('palmBark', { normalScale: 1.0 });
@@ -1387,7 +1608,76 @@ export class World {
     return mesh;
   }
 
+  // Statik yapı ve iskele mesh'lerini materyal + gölge bayrağına göre tek
+  // mesh'lerde birleştirir; ışıkları dünya dönüşümüyle sahneye taşır.
+  bakeStaticGroups(roots) {
+    const buckets = new Map();
+    const lights = [];
+    for (const root of roots) {
+      if (!root) continue;
+      root.updateMatrixWorld(true);
+      root.traverse((o) => {
+        if (o.isLight) {
+          lights.push(o);
+        } else if (o.isMesh && !o.isInstancedMesh && !o.isSkinnedMesh) {
+          const mat = o.material;
+          if (!mat || Array.isArray(mat)) return;
+          const key = `${mat.uuid}|${o.castShadow ? 1 : 0}|${o.receiveShadow ? 1 : 0}`;
+          let b = buckets.get(key);
+          if (!b) {
+            b = { material: mat, castShadow: o.castShadow, receiveShadow: o.receiveShadow, parts: [] };
+            buckets.set(key, b);
+          }
+          const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+          g.applyMatrix4(o.matrixWorld);
+          b.parts.push(g);
+        }
+      });
+    }
+    const lightPos = new THREE.Vector3();
+    for (const light of lights) {
+      light.getWorldPosition(lightPos);
+      this.scene.add(light);
+      light.position.copy(lightPos);
+    }
+    for (const b of buckets.values()) {
+      let total = 0;
+      for (const g of b.parts) total += g.attributes.position.count;
+      const pos = new Float32Array(total * 3);
+      const nor = new Float32Array(total * 3);
+      const uv = new Float32Array(total * 2);
+      let off = 0;
+      for (const g of b.parts) {
+        const p = g.attributes.position;
+        const n = g.attributes.normal;
+        const u = g.attributes.uv;
+        pos.set(p.array, off * 3);
+        if (n) nor.set(n.array, off * 3);
+        if (u) uv.set(u.array, off * 2);
+        off += p.count;
+        g.dispose();
+      }
+      const merged = new THREE.BufferGeometry();
+      merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      merged.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+      merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      merged.computeBoundingSphere();
+      merged.computeBoundingBox();
+      const mesh = new THREE.Mesh(merged, b.material);
+      mesh.castShadow = b.castShadow;
+      mesh.receiveShadow = b.receiveShadow;
+      mesh.matrixAutoUpdate = false;
+      mesh.name = 'static-merged';
+      this.scene.add(mesh);
+      if (!this.structureMeshes) this.structureMeshes = [];
+      this.structureMeshes.push(mesh);
+    }
+    for (const g of this.geoCache.values()) g.dispose();
+    this.geoCache.clear();
+  }
+
   buildStructures() {
+    const structureRoot = new THREE.Group();
     for (const s of STRUCTURES) {
       const group = new THREE.Group();
       group.position.set(s.x, s.y, s.z);
@@ -1689,8 +1979,9 @@ export class World {
         default:
           break;
       }
-      this.scene.add(group);
+      structureRoot.add(group);
     }
+    this._structureRoot = structureRoot;
   }
 
   buildDock() {
@@ -1733,7 +2024,8 @@ export class World {
     this.pointLights.push(lampLight);
     this.addBox(group, 1.4, 1.1, 1.4, 27, endY + 0.55, 604, 0x93703f, 'wood');
     this.addBox(group, 1.46, 0.12, 1.46, 27, endY + 1.12, 604, 0x62492c, 'wood');
-    this.scene.add(group);
+    this.bakeStaticGroups([this._structureRoot, group]);
+    this._structureRoot = null;
   }
 
   buildZoneVisuals() {
@@ -1897,9 +2189,23 @@ export class World {
     if (v.padRingMat) v.padRingMat.color.copy(c);
   }
 
+  setCascadedShadowsEnabled(enabled) {
+    if (!this.csm) return;
+    for (const l of this.csm.lights) {
+      l.visible = enabled;
+      l.castShadow = enabled;
+    }
+    if (this.sun) this.sun.visible = !enabled;
+    if (this.fill) this.fill.visible = !enabled;
+  }
+
   setQuality(level = 'normal') {
     this.quality = level;
-    if (this.sun) this.sun.castShadow = level !== 'lowest';
+    if (this.csm) {
+      this.setCascadedShadowsEnabled(level === 'normal');
+    } else if (this.sun) {
+      this.sun.castShadow = level !== 'lowest';
+    }
     for (const m of this.treeMeshes) m.castShadow = level === 'normal';
     for (const m of this.palmMeshes) {
       m.visible = level !== 'lowest';
@@ -1925,6 +2231,13 @@ export class World {
       v.beam.visible = level !== 'lowest';
       v.flag.castShadow = level === 'normal';
     }
+    if (this.leafCards) {
+      this.leafCards.visible = level !== 'lowest';
+      this.leafCards.castShadow = level === 'normal';
+      this.leafCards.count = level === 'low'
+        ? Math.ceil(this.leafCards.userData.fullCount * 0.6)
+        : this.leafCards.userData.fullCount;
+    }
   }
 
   update(dt, camera, focusPos) {
@@ -1935,6 +2248,7 @@ export class World {
     }
     if (this.sky) this.sky.material.uniforms.uTime.value = this.time;
     if (this.grassWind) this.grassWind.value = this.time;
+    if (this.leafWind) this.leafWind.value = this.time;
     if (this.nearGrass) {
       this.nearGrassTimer -= dt;
       if (this.nearGrass.visible && this.nearGrassTimer <= 0) {
@@ -1981,6 +2295,16 @@ export class World {
         this.sun.target.position.set(0, 20, 0);
       }
       this.sun.target.updateMatrixWorld();
+    }
+    if (this.csm) {
+      camera.updateMatrixWorld();
+      this.csm.update();
+      this.csm.updateUniforms();
+      this._csmScan = (this._csmScan || 0) - dt;
+      if (this._csmScan <= 0) {
+        this._csmScan = 0.5;
+        this.applyCascadedMaterials(this.scene);
+      }
     }
   }
 }

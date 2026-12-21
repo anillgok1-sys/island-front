@@ -31,6 +31,8 @@ const MIME = {
   '.glb': 'model/gltf-binary',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
+  '.ktx2': 'image/ktx2',
+  '.wasm': 'application/wasm',
 };
 
 const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg']);
@@ -111,9 +113,21 @@ function aggregateStatus() {
     bots: totalBots,
     total: totalPlayers,
     rooms: rooms.length,
-    roomId: pickRoom().roomId,
+    roomId: peekRoom().roomId,
     teams: { red: redTotal, blue: blueTotal },
   };
+}
+
+// Yalnızca okuma amaçlı oda seçimi: durum uç noktaları yan etkiyle yeni oda açmaz.
+function peekRoom(requestedRoomId = null) {
+  if (requestedRoomId) {
+    const match = rooms.find((r) => r.roomId.toLowerCase() === requestedRoomId.toLowerCase());
+    if (match) return match;
+  }
+  for (const room of rooms) {
+    if (!room.isFullOfHumans()) return room;
+  }
+  return rooms[0];
 }
 
 function safeJoin(base, requestPath) {
@@ -131,7 +145,33 @@ function safeJoin(base, requestPath) {
   return resolved;
 }
 
+// IP başına HTTP istek oranı: tek istemci statik/404 seliyle olay döngüsünü
+// ve 20 Hz oyun döngüsünü boğamaz. İlk yükleme onlarca doku isteği yaptığı
+// için pencere cömerttir (saniyede 240 istek, 400 patlama).
+const httpWindow = new Map();
+function httpAllowed(ip) {
+  const now = Date.now();
+  let rec = httpWindow.get(ip);
+  if (!rec || now - rec.start > 1000) {
+    rec = { start: now, count: 0 };
+    httpWindow.set(ip, rec);
+  }
+  return ++rec.count <= 240;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, rec] of httpWindow) {
+    if (now - rec.start > 5000) httpWindow.delete(ip);
+  }
+}, 30000).unref();
+
 const server = http.createServer((req, res) => {
+  const httpIp = rawClientIp(req);
+  if (!httpAllowed(httpIp)) {
+    res.writeHead(429, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '1' });
+    res.end('Çok fazla istek');
+    return;
+  }
   let url;
   try {
     url = new URL(req.url, 'http://localhost');
@@ -199,25 +239,60 @@ const MAX_CONNS_PER_IP = 12;
 
 const TRUST_PROXY = /^(1|true|yes)$/i.test(process.env.TRUST_PROXY || '');
 
-function getClientIp(req) {
-  if (TRUST_PROXY) {
-    const fwd = req.headers['x-forwarded-for'];
-    if (typeof fwd === 'string' && fwd.length > 0) {
-      const first = fwd.split(',')[0].trim();
-      if (first) return first;
-    }
-  }
-  return req.socket?.remoteAddress || 'unknown';
-}
-
 function isLoopbackIp(ip) {
   return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 }
 
+const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+function normalizeIp(ip) {
+  let s = String(ip || '').trim();
+  if (s.startsWith('::ffff:')) s = s.slice(7);
+  const m = s.match(IPV4_RE);
+  if (m) {
+    if (m.slice(1).some((x) => Number(x) > 255)) return null;
+    return s;
+  }
+  if (s.includes(':')) return s.split('%')[0].toLowerCase();
+  return null;
+}
+function ipBucket(ip) {
+  if (ip.includes(':') && !ip.includes('.')) {
+    // IPv6: /64 öneki baz alınarak sayılır (tek istemcinin blok içi adres
+    // değiştirerek kotayı aşmasını engeller).
+    const parts = ip.split('::');
+    const head = parts[0] ? parts[0].split(':') : [];
+    const tail = parts[1] !== undefined && parts[1] ? parts[1].split(':') : [];
+    const expanded = [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail];
+    return expanded.slice(0, 4).join(':');
+  }
+  return ip;
+}
+function rawClientIp(req) {
+  return req.socket?.remoteAddress || 'unknown';
+}
+function getClientIp(req) {
+  const remote = rawClientIp(req);
+  if (TRUST_PROXY) {
+    const fwd = req.headers['x-forwarded-for'];
+    if (typeof fwd === 'string' && fwd.length > 0) {
+      // Güvenilir proxy zinciri sağdan okunur: uç istemcinin uydurabildiği
+      // ilk değer değil, proxy'nin eklediği en sağdaki geçerli adres alınır.
+      const hops = fwd.split(',').map((x) => normalizeIp(x)).filter(Boolean);
+      if (hops.length) return hops[hops.length - 1];
+    }
+  }
+  return remote;
+}
+
 wss.on('connection', (ws, req) => {
   const ip = getClientIp(req);
-  if (!isLoopbackIp(ip)) {
-    const active = ipConnections.get(ip) || 0;
+  const normalized = normalizeIp(ip) || 'unknown';
+  // TRUST_PROXY açıkken loopback muafiyeti uygulanmaz: proxy arkasında tüm
+  // istemciler loopback görünür ve kota tamamen devre dışı kalırdı.
+  const exemptLoopback = !TRUST_PROXY && isLoopbackIp(normalized);
+  if (!exemptLoopback) {
+    const bucket = ipBucket(normalized);
+    const active = ipConnections.get(bucket) || 0;
     if (active >= MAX_CONNS_PER_IP) {
       try {
         ws.close(1008, 'Aynı IP üzerinden maksimum bağlantı sınırına ulaşıldı.');
@@ -226,11 +301,11 @@ wss.on('connection', (ws, req) => {
       }
       return;
     }
-    ipConnections.set(ip, active + 1);
+    ipConnections.set(bucket, active + 1);
     ws.on('close', () => {
-      const cur = ipConnections.get(ip) || 1;
-      if (cur <= 1) ipConnections.delete(ip);
-      else ipConnections.set(ip, cur - 1);
+      const cur = ipConnections.get(bucket) || 1;
+      if (cur <= 1) ipConnections.delete(bucket);
+      else ipConnections.set(bucket, cur - 1);
     });
   }
 

@@ -3,6 +3,77 @@
 import * as THREE from '/vendor/three.module.js';
 import { generateMaterialData, generateUtilityData, MATERIAL_DEFS } from './texturegen.js';
 
+// Alpha-testli yaprak kümesi kartı: taç çevresinde silueti kıran ince dal uçları.
+// Tonlar nötr-açık tutulur; asıl renk InstancedMesh örnek rengiyle verilir.
+export function createLeafCardTexture() {
+  const S = 128;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const g = c.getContext('2d');
+  let s = 91357;
+  const rnd = () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  g.clearRect(0, 0, S, S);
+  // İnce dallar
+  g.strokeStyle = 'rgba(120, 104, 76, 0.95)';
+  g.lineCap = 'round';
+  for (let i = 0; i < 5; i++) {
+    const a = -0.9 + rnd() * 1.8 + (i % 2 ? Math.PI : 0);
+    const len = 24 + rnd() * 20;
+    g.lineWidth = 1.2 + rnd() * 0.8;
+    g.beginPath();
+    g.moveTo(64, 66);
+    g.quadraticCurveTo(
+      64 + Math.cos(a) * len * 0.5 + (rnd() - 0.5) * 8,
+      66 + Math.sin(a) * len * 0.5 + (rnd() - 0.5) * 8,
+      64 + Math.cos(a) * len,
+      66 + Math.sin(a) * len,
+    );
+    g.stroke();
+  }
+  // Yapraklar: orta damarlı, hafif ışık-gölge geçişli elipsler
+  for (let i = 0; i < 34; i++) {
+    const rad = 8 + rnd() * 34;
+    const a = rnd() * Math.PI * 2;
+    const cx = 64 + Math.cos(a) * rad * 0.86;
+    const cy = 64 + Math.sin(a) * rad * 0.78;
+    const rot = rnd() * Math.PI * 2;
+    const lw = 7.5 + rnd() * 6.5;
+    const lh = 3.4 + rnd() * 2.8;
+    const shade = 0.82 + rnd() * 0.3;
+    g.save();
+    g.translate(cx, cy);
+    g.rotate(rot);
+    const grad = g.createLinearGradient(-lw, -lh, lw, lh);
+    grad.addColorStop(0, `rgb(${Math.round(168 * shade)},${Math.round(190 * shade)},${Math.round(142 * shade)})`);
+    grad.addColorStop(1, `rgb(${Math.round(214 * shade)},${Math.round(228 * shade)},${Math.round(184 * shade)})`);
+    g.fillStyle = grad;
+    g.beginPath();
+    g.moveTo(-lw, 0);
+    g.quadraticCurveTo(-lw * 0.15, -lh * 1.55, lw, 0);
+    g.quadraticCurveTo(-lw * 0.15, lh * 1.55, -lw, 0);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = 'rgba(96, 112, 78, 0.55)';
+    g.lineWidth = 0.7;
+    g.beginPath();
+    g.moveTo(-lw * 0.82, 0);
+    g.lineTo(lw * 0.86, 0);
+    g.stroke();
+    g.restore();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function dataTexture(data, size, { srgb = false, aniso = 8 } = {}) {
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -40,7 +111,69 @@ export function createTextureLibrary(maxAniso = 8) {
   const util = generateUtilityData();
   const macroMap = dataTexture(util.macro, util.macroSize, { aniso: 1 });
   const detailMap = dataTexture(util.detail, util.detailSize, { aniso: maxAniso });
-  return { sets, macroMap, detailMap };
+  return { sets, macroMap, detailMap, source: 'procedural' };
+}
+
+// Önceden pişirilmiş KTX2 doku setlerini (tools/bake-textures.mjs) GPU'ya uygun
+// sıkıştırılmış biçimde yükler. Herhangi bir dosya/transcoder hatasında prosedürel
+// üretime geri döner; böylece oyun KTX2 olmadan da açılır.
+export async function loadTextureLibrary(renderer, maxAniso = 8, onProgress = null) {
+  let loader = null;
+  try {
+    const { KTX2Loader } = await import('/vendor/jsm/loaders/KTX2Loader.js');
+    loader = new KTX2Loader()
+      .setTranscoderPath('/vendor/jsm/libs/basis/')
+      .setWorkerLimit(4)
+      .detectSupport(renderer);
+    const base = '/textures/ktx2/';
+    const kinds = Object.keys(MATERIAL_DEFS);
+    const total = kinds.length * 3 + 2;
+    let loadedCount = 0;
+    const loadTex = async (file, srgb, aniso) => {
+      const tex = await loader.loadAsync(base + file);
+      tex.name = file;
+      tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = aniso;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.generateMipmaps = false;
+      tex.needsUpdate = true;
+      if (onProgress) onProgress(++loadedCount, total);
+      return tex;
+    };
+    const setJobs = kinds.map(async (kind) => {
+      const [map, normalMap, ormMap] = await Promise.all([
+        loadTex(`${kind}_albedo.ktx2`, true, maxAniso),
+        loadTex(`${kind}_normal.ktx2`, false, maxAniso),
+        loadTex(`${kind}_orm.ktx2`, false, maxAniso),
+      ]);
+      return [kind, {
+        map,
+        normalMap,
+        ormMap,
+        tile: MATERIAL_DEFS[kind].tile,
+        normalStrength: MATERIAL_DEFS[kind].normalStrength,
+      }];
+    });
+    const macroJob = loadTex('util_macro.ktx2', false, 1);
+    const detailJob = loadTex('util_detail.ktx2', false, maxAniso);
+    const entries = await Promise.all(setJobs);
+    const [macroMap, detailMap] = await Promise.all([macroJob, detailJob]);
+    const sets = Object.fromEntries(entries);
+    if (loader) {
+      loader.dispose();
+      loader = null;
+    }
+    return { sets, macroMap, detailMap, source: 'ktx2' };
+  } catch (err) {
+    if (loader) {
+      try { loader.dispose(); } catch { /* yoksay */ }
+    }
+    console.warn('[textures] KTX2 dokuları yüklenemedi, prosedürel üretime dönülüyor:', err);
+    return createTextureLibrary(maxAniso);
+  }
 }
 
 // Gökyüzü paletinden eşdikdörtgen (equirect) çevre haritası üretip PMREM ile filtreler.

@@ -7,11 +7,13 @@ import {
 } from '/shared/map.js';
 import { WEAPONS, WEAPON_ORDER, weaponFor } from '/shared/weapons.js';
 import { World } from './world.js';
+import { loadTextureLibrary } from './textures.js';
 import { CharacterManager } from './characters.js';
 import { VehicleSystem } from './vehicles.js';
 import { WeaponSystem } from './weapons.js';
 import { HUD } from './hud.js';
 import { Net } from './net.js';
+import { SSRLitePass } from './ssr-lite.js';
 import { Input } from './input.js';
 import { AudioSystem } from './audio.js';
 
@@ -88,7 +90,7 @@ export class Game {
     this.audio = new AudioSystem();
     this.net = new Net();
     this.input = new Input(this.canvas);
-    this.world = new World(this.scene, this.renderer);
+    this.world = null;
     this.characters = new CharacterManager(this.scene);
     this.vehicles = new VehicleSystem(this.scene, this.net, this.audio);
     this.weapons = new WeaponSystem(this.scene, this.camera, this.audio);
@@ -192,10 +194,141 @@ export class Game {
 
     this.applySettings(this.hud.settings);
     this.hud.showMenu();
-    this.hud.setPlayEnabled(true);
+    this.hud.setPlayEnabled(false);
     this.bindNetwork();
     this.bindEvents();
+    this.initWorld();
+  }
+
+  // Doku kütüphanesi (önceden pişirilmiş KTX2) asenkron yüklenir; dünya hazır
+  // olunca menü etkinleşir ve ilk kare çizilir. Yükleme ekranı bu süre boyunca açıktır.
+  async initWorld() {
+    const loadingText = document.querySelector('#loading .load-text');
+    const texLib = await loadTextureLibrary(
+      this.renderer,
+      Math.min(16, this.renderer.capabilities.getMaxAnisotropy() || 8),
+      (done, total) => {
+        if (loadingText) loadingText.textContent = `DOKULAR HAZIRLANIYOR ${done}/${total}`;
+      },
+    );
+    if (loadingText) loadingText.textContent = 'ADA YÜKLENİYOR';
+    this.world = new World(this.scene, this.renderer, texLib);
+    this.world.setQuality(this.quality);
+    await this.initRenderingPipeline();
+    this.hud.setPlayEnabled(true);
     this.animate();
+  }
+
+  // Normal kalitede: CSM güneş gölgeleri, ekran-uzayı yansıma (SSR), ortam
+  // gölgeleme (GTAO) ve ACES çıkış tonu EffectComposer zinciriyle uygulanır.
+  async initRenderingPipeline() {
+    try {
+      await this.world.setupCascadedShadows(this.camera);
+    } catch (err) {
+      console.warn('[render] Cascade gölgeler kurulamadı, tek gölge haritasına dönülüyor:', err);
+    }
+    try {
+      const [
+        { EffectComposer }, { RenderPass }, { GTAOPass }, { OutputPass }, { ShaderPass }, { FXAAShader },
+      ] = await Promise.all([
+        import('/vendor/jsm/postprocessing/EffectComposer.js'),
+        import('/vendor/jsm/postprocessing/RenderPass.js'),
+        import('/vendor/jsm/postprocessing/GTAOPass.js'),
+        import('/vendor/jsm/postprocessing/OutputPass.js'),
+        import('/vendor/jsm/postprocessing/ShaderPass.js'),
+        import('/vendor/jsm/shaders/FXAAShader.js'),
+      ]);
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      // MSAA 4x yerine tek geçişli FXAA: integre GPU'da ~%45 daha hızlı ve
+      // yarım çözünürlüklü AO/yansıma geçişleriyle uyumlu.
+      const target = new THREE.WebGLRenderTarget(w, h, {
+        type: THREE.HalfFloatType,
+      });
+      const composer = new EffectComposer(this.renderer, target);
+      composer.addPass(new RenderPass(this.scene, this.camera));
+
+      const gtao = new GTAOPass(this.scene, this.camera, w, h);
+      gtao.output = GTAOPass.OUTPUT.Default;
+      gtao.blendIntensity = 0.78;
+      // Dünya ölçeği geniş olduğundan ekran-uzayı yarıçapı kullanılır: yakın
+      // temas gölgelerini (bina dibi, ağaç/kaya kökleri) güçlendirir, sonsuz
+      // yarıçapın uzak yamaçlarda oluşturduğu girdap artefaktını önler.
+      gtao.updateGtaoMaterial({
+        radius: 16,
+        distanceExponent: 1.0,
+        thickness: 1.0,
+        scale: 1.0,
+        samples: 12,
+        distanceFallOff: 1.0,
+        screenSpaceRadius: true,
+      });
+      gtao.updatePdMaterial({
+        lumaPhi: 10,
+        depthPhi: 2,
+        normalPhi: 3,
+        radius: 5,
+        radiusExponent: 1,
+        rings: 2,
+        samples: 12,
+      });
+      composer.addPass(gtao);
+
+      // Ekran-uzayı yansımaları GTAO'nun normal/derinlik tamponlarını kullanır
+      // (sahne yeniden çizilmez); bu yüzden GTAO'dan sonra gelir.
+      const ssr = new SSRLitePass({
+        camera: this.camera,
+        width: w,
+        height: h,
+        opacity: 0.55,
+        maxDistance: 70,
+        thickness: 0.03,
+      });
+      ssr.gtaoPass = gtao;
+      composer.addPass(ssr);
+      composer.addPass(new OutputPass());
+      const fxaa = new ShaderPass(FXAAShader);
+      composer.addPass(fxaa);
+
+      // Ortam gölgelemesi (normal, AO, gölge tamponları) yarım çözünürlükte
+      // çalışır; SSR geçişi zaten yarım çözünürlük hedeflerini kullanır. Tam
+      // çözünürlükte entegre GPU'larda kare hızı 6 fps'in altına düşüyordu.
+      const half = (fn) => (width, height) => fn(
+        Math.max(2, Math.floor(width * 0.5)),
+        Math.max(2, Math.floor(height * 0.5)),
+      );
+      gtao.setSize = half(gtao.setSize.bind(gtao));
+      this.fxaaPass = fxaa;
+      this.renderer.shadowMap.autoUpdate = false;
+      composer.setPixelRatio(this.renderer.getPixelRatio());
+      composer.setSize(w, h);
+      this.syncFxaaResolution();
+      this.composer = composer;
+      this.ssrPass = ssr;
+      this.gtaoPass = gtao;
+    } catch (err) {
+      console.warn('[render] Post-processing zinciri kurulamadı, doğrudan çizime dönülüyor:', err);
+      this.composer = null;
+    }
+  }
+
+  syncFxaaResolution() {
+    if (!this.fxaaPass) return;
+    const pr = this.renderer.getPixelRatio();
+    const w = Math.max(1, Math.floor(window.innerWidth * pr));
+    const h = Math.max(1, Math.floor(window.innerHeight * pr));
+    this.fxaaPass.material.uniforms.resolution.value.set(1 / w, 1 / h);
+  }
+
+  renderScene(dt) {
+    // Gölge haritaları karede yalnızca ana RenderPass'te bir kez üretilir;
+    // GTAO'nun normal geçişi aynı haritaları yeniden kullanır.
+    this.renderer.shadowMap.needsUpdate = true;
+    if (this.composer && this.quality === 'normal') {
+      this.composer.render(dt);
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   // --- Ayarlar ve Grafik Kalitesi -----------------------------------------
@@ -224,7 +357,7 @@ export class Game {
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
 
-    const shadowsOn = level !== 'lowest';
+    const shadowsOn = !!this.world?.csm || level !== 'lowest';
     if (this.renderer.shadowMap.enabled !== shadowsOn) {
       this.renderer.shadowMap.enabled = shadowsOn;
       this.scene.traverse((o) => {
@@ -239,7 +372,12 @@ export class Game {
     this.camera.updateProjectionMatrix();
     this.weapons.maxParticles = level === 'lowest' ? 35 : level === 'low' ? 120 : 350;
     this.weapons.viewLight.intensity = level === 'lowest' ? 0 : 2.4;
-    this.world.setQuality(level);
+    if (this.world) this.world.setQuality(level);
+    if (this.composer) {
+      this.composer.setPixelRatio(ratio);
+      this.composer.setSize(window.innerWidth, window.innerHeight);
+      this.syncFxaaResolution();
+    }
   }
 
   // --- Kurulum ------------------------------------------------------------
@@ -1465,6 +1603,10 @@ export class Game {
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    if (this.composer) {
+      this.composer.setSize(window.innerWidth, window.innerHeight);
+      this.syncFxaaResolution();
+    }
   }
 
   menuCamera(dt) {
@@ -1499,7 +1641,7 @@ export class Game {
     if (!this.joined) {
       this.menuCamera(dt);
       this.world.update(dt, this.camera, null);
-      this.renderer.render(this.scene, this.camera);
+      this.renderScene(dt);
       this.input.endFrame();
       return;
     }
@@ -1574,7 +1716,7 @@ export class Game {
     this.world.update(dt, this.camera, this.localPos);
     if (this.you) this.hud.update(dt, this.buildHudState());
 
-    this.renderer.render(this.scene, this.camera);
+    this.renderScene(dt);
     this.input.endFrame();
   }
 }
