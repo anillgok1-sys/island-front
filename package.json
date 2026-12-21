@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
-    "test": "node tests/protocol.test.mjs"
+    "test": "node tests/protocol.test.mjs && node tests/game-rules.test.mjs && node tests/bot-ai.test.mjs"
   },
   "dependencies": {
     "three": "^0.169.0",

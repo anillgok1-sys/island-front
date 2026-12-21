@@ -24,7 +24,10 @@ export const MATCH = {
   hqCaptureScore: 200,
   holdScorePerSecond: 1,
   hqCaptureMinZones: 3,
-  scoreLimit: 20000,
+  // 5 puanlık bölge × 1 puan/sn × 60 dk = teorik üst sınır ~18.000; 9.000
+  // puan sınırı gerçekçi bir "puanla bitirme" hedefi (tüm bölgeleri ~30 dk
+  // elde tutmak).
+  scoreLimit: 9000,
 };
 
 export const PLAYER = {

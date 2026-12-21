@@ -1,6 +1,9 @@
-// Sunucu tarafı bot yapay zekâsı: bölge ele geçirir, düşman görünce çatışır.
-import { dist2d } from '../shared/config.js';
-import { ZONES, heightAt, lineOfSight, queryObstacles, OBSTACLE_HASH, resolveObstacleCollisions } from '../shared/map.js';
+// Sunucu tarafı bot yapay zekâsı: bölge ele geçirir, düşman görünce çatışır,
+// uzak hedeflere scooter/tekne ile gider, düşük canlıyken geri çekilir.
+import { WORLD, VEHICLES, MATCH, dist2d, clamp } from '../shared/config.js';
+import {
+  ZONES, heightAt, terrainHeightAt, lineOfSight, queryObstacles, OBSTACLE_HASH, resolveObstacleCollisions,
+} from '../shared/map.js';
 import { weaponFor } from '../shared/weapons.js';
 
 const BOT_NAMES = [
@@ -10,7 +13,28 @@ const BOT_NAMES = [
   'Kuzey', 'Batı', 'Karam', 'Süvari', 'Nişancı', 'Fırtına',
 ];
 
-const BOT_WEAPONS = ['pistol', 'shotgun', 'sniper', 'lmg'];
+// Takım içi kalıcı rol dağılımı (6 kişilik bot kadrosu): 2 LMG, 2 tabanca,
+// 1 av tüfeği, 1 keskin nişancı. Bot her doğuşta aynı rol silahını kullanır.
+const ROLE_PATTERN = ['lmg', 'pistol', 'shotgun', 'lmg', 'sniper', 'pistol'];
+const LOW_HEALTH = 35;
+const COASTAL_ZONES = new Set(['harbor', 'lighthouse']);
+// Tekneler adanın çevresinde bu yarıçaptaki su halkasını izleyerek seyreder
+// (halkanın her açıda su olduğu doğrulandı); böylece burunlardan kaçar.
+const BOAT_SAFE_RADIUS = 660;
+
+const waterPointCache = new Map();
+
+function newTelemetry() {
+  return {
+    shots: 0,
+    hits: 0,
+    distance: 0,
+    reloads: 0,
+    retreats: 0,
+    vehicleRides: 0,
+    objectiveSwitches: 0,
+  };
+}
 
 export function pickBotName(game) {
   const used = new Set([...game.players.values()].map((p) => p.name));
@@ -19,13 +43,46 @@ export function pickBotName(game) {
   return 'Asker' + Math.floor(Math.random() * 900 + 100);
 }
 
-export function randomBotWeapon() {
-  return BOT_WEAPONS[Math.floor(Math.random() * BOT_WEAPONS.length)];
+function roleForNewBot(game, team) {
+  let count = 0;
+  for (const p of game.players.values()) {
+    if (p.bot && p.team === team) count++;
+  }
+  return ROLE_PATTERN[count % ROLE_PATTERN.length];
+}
+
+export function resetBot(p) {
+  p.enemyId = null;
+  p.targetLockUntil = 0;
+  p.enemySeenAt = 0;
+  p.nextThink = 0;
+  p.nextShotAt = 0;
+  p.reactionUntil = 0;
+  p.goalZone = null;
+  p.goal = null;
+  p.goalDefense = false;
+  p.objectiveUntil = 0;
+  p.wanderAt = 0;
+  p.transport = null;
+  p.transportCooldownUntil = 0;
+  p.retreatUntil = 0;
+  p.retreatCooldownUntil = 0;
+  p.driveStuckCount = 0;
+  p.driveCheckAt = undefined;
+  p.strafeDir = 1;
+  p.strafeSwitch = 0;
+  p.burstCount = 0;
+  p.stuckAt = 0;
+  p.lastX = 0;
+  p.lastZ = 0;
+  p.detourUntil = 0;
+  p.detourAngle = 0;
+  p.telemetry = newTelemetry();
 }
 
 export function createBotPlayer(game, team) {
   const id = 'b' + game.nextPlayerNum++;
-  const weapon = randomBotWeapon();
+  const weapon = roleForNewBot(game, team);
   return {
     id,
     name: pickBotName(game),
@@ -33,6 +90,7 @@ export function createBotPlayer(game, team) {
     bot: true,
     ws: null,
     weapon,
+    roleWeapon: weapon,
     hp: 100,
     alive: false,
     x: 0,
@@ -64,11 +122,22 @@ export function createBotPlayer(game, team) {
     joinedAt: Date.now(),
     lastInputAt: Date.now(),
     enemyId: null,
+    targetLockUntil: 0,
+    enemySeenAt: 0,
     nextThink: 0,
     nextShotAt: 0,
     reactionUntil: 0,
     goalZone: null,
     goal: null,
+    goalDefense: false,
+    objectiveUntil: 0,
+    wanderAt: 0,
+    transport: null,
+    transportCooldownUntil: 0,
+    retreatUntil: 0,
+    retreatCooldownUntil: 0,
+    driveStuckCount: 0,
+    driveCheckAt: undefined,
     strafeDir: 1,
     strafeSwitch: 0,
     burstCount: 0,
@@ -77,6 +146,7 @@ export function createBotPlayer(game, team) {
     lastZ: 0,
     detourUntil: 0,
     detourAngle: 0,
+    telemetry: newTelemetry(),
   };
 }
 
@@ -114,33 +184,65 @@ function angleDelta(a, b) {
   return d;
 }
 
-function chooseObjective(game, bot) {
+function normalizeAngle(a) {
+  if (!Number.isFinite(a)) return 0;
+  const t = Math.atan2(Math.sin(a), Math.cos(a));
+  return Number.isFinite(t) ? t : 0;
+}
+
+function zoneDef(id) {
+  return ZONES.find((z) => z.id === id) || null;
+}
+
+// --- Hedef seçimi ---------------------------------------------------------
+
+function needsObjective(game, bot, now) {
+  if (!bot.goal || !bot.goalZone) return true;
+  if (now >= bot.objectiveUntil) return true;
+  const def = zoneDef(bot.goalZone);
+  const st = game.zones.find((z) => z.id === bot.goalZone);
+  if (!def || !st) return true;
+  if (bot.goalDefense) {
+    const enemyTeam = bot.team === 'red' ? 'blue' : 'red';
+    if (st.owner !== bot.team) return true;
+    if ((st.counts[enemyTeam] || 0) === 0 && st.capturingTeam !== enemyTeam && st.progress <= 0) return true;
+  } else {
+    if (st.owner === bot.team && st.progress <= 0) return true;
+    if (def.type === 'hq' && def.team !== bot.team && game.ownedNonHq(bot.team) < MATCH.hqCaptureMinZones) return true;
+  }
+  return false;
+}
+
+function chooseObjective(game, bot, now) {
   const zoneState = new Map(game.zones.map((z) => [z.id, z]));
   const defs = ZONES;
+  const enemyTeam = bot.team === 'red' ? 'blue' : 'red';
+  bot.objectiveUntil = now + 7000 + Math.random() * 3000;
+  if (bot.telemetry) bot.telemetry.objectiveSwitches++;
 
-  // Kendi bölgemiz saldırı altındaysa önce onu savun.
+  // Kendi bölgemiz (özellikle HQ) saldırı altındaysa önce onu savun.
   let defend = null;
   let defendScore = Infinity;
   for (const def of defs) {
     const st = zoneState.get(def.id);
     if (!st || st.owner !== bot.team) continue;
-    const enemies = st.counts[bot.team === 'red' ? 'blue' : 'red'];
-    if (enemies > 0) {
-      const d = dist2d(bot.x, bot.z, def.x, def.z);
-      // İlerlemesi %30'u geçen baskın 200 m daha yakın sayılır, menzil 320 m'dir.
-      const score = d - (st.progress > 30 ? 200 : 0);
-      if (d < 320 && score < defendScore) {
-        defendScore = score;
-        defend = def;
-      }
+    const threatened = (st.counts[enemyTeam] || 0) > 0 || st.capturingTeam === enemyTeam || st.progress > 0;
+    if (!threatened) continue;
+    const d = dist2d(bot.x, bot.z, def.x, def.z);
+    // İlerlemesi %30'u geçen baskın 220 m, kendi HQ'si 280 m daha yakın sayılır.
+    const range = def.type === 'hq' ? 420 : 320;
+    let score = d - (st.progress > 30 ? 220 : 0) - (def.type === 'hq' ? 280 : 0);
+    if (d < range && score < defendScore) {
+      defendScore = score;
+      defend = def;
     }
   }
-  if (defend && Math.random() < 0.7) {
+  if (defend && Math.random() < 0.8) {
     bot.goalZone = defend.id;
-    bot.goal = {
-      x: defend.x + (Math.random() - 0.5) * defend.captureRadius,
-      z: defend.z + (Math.random() - 0.5) * defend.captureRadius,
-    };
+    bot.goalDefense = true;
+    const a = Math.random() * Math.PI * 2;
+    const r = Math.random() * defend.captureRadius * 0.45;
+    bot.goal = { x: defend.x + Math.cos(a) * r, z: defend.z + Math.sin(a) * r };
     return;
   }
 
@@ -149,15 +251,21 @@ function chooseObjective(game, bot) {
   for (const def of defs) {
     const st = zoneState.get(def.id);
     if (!st || st.owner === bot.team) continue;
-    if (def.type === 'hq' && def.team !== bot.team && ownedNonHq < 3) continue;
+    if (def.type === 'hq' && def.team !== bot.team && ownedNonHq < MATCH.hqCaptureMinZones) continue;
     const d = dist2d(bot.x, bot.z, def.x, def.z);
     const progressBonus = st.progress > 0 ? st.progress * 1.4 : 0;
-    candidates.push({ def, weight: d - progressBonus + Math.random() * 140 });
+    let weight = d - progressBonus + Math.random() * 140;
+    // Kaybedilmiş kendi HQ'sini geri alma en yüksek ağırlıktır.
+    const lostOwnHq = def.type === 'hq' && def.team === bot.team;
+    if (lostOwnHq) weight -= 600;
+    else if (def.type === 'hq') weight -= 80;
+    candidates.push({ def, weight });
   }
   if (candidates.length) {
     candidates.sort((a, b) => a.weight - b.weight);
     const chosen = candidates[0].def;
     bot.goalZone = chosen.id;
+    bot.goalDefense = false;
     const a = Math.random() * Math.PI * 2;
     const r = Math.random() * chosen.captureRadius * 0.55;
     bot.goal = { x: chosen.x + Math.cos(a) * r, z: chosen.z + Math.sin(a) * r };
@@ -165,12 +273,14 @@ function chooseObjective(game, bot) {
     const own = defs.filter((d) => zoneState.get(d.id)?.owner === bot.team);
     const chosen = own[Math.floor(Math.random() * own.length)] || defs[0];
     bot.goalZone = chosen.id;
-    bot.goal = {
-      x: chosen.x + (Math.random() - 0.5) * chosen.captureRadius,
-      z: chosen.z + (Math.random() - 0.5) * chosen.captureRadius,
-    };
+    bot.goalDefense = true;
+    const a = Math.random() * Math.PI * 2;
+    const r = Math.random() * chosen.captureRadius * 0.45;
+    bot.goal = { x: chosen.x + Math.cos(a) * r, z: chosen.z + Math.sin(a) * r };
   }
 }
+
+// --- Düşman tespiti (hedef kilidi) ----------------------------------------
 
 function findEnemy(game, bot) {
   let best = null;
@@ -180,16 +290,32 @@ function findEnemy(game, bot) {
     if (!other.alive || other.team === bot.team || other.id === bot.id) continue;
     if (Date.now() < other.spawnProtectUntil) continue;
     const d = dist2d(bot.x, bot.z, other.x, other.z);
-    if (d > bestDist) continue;
+    if (d >= bestDist) continue;
     if (!lineOfSight(eye.x, eye.y, eye.z, other.x, other.y + 1.1, other.z, d + 4)) continue;
     bestDist = d;
     best = other;
   }
-  if (best && best.id !== bot.enemyId) {
-    bot.reactionUntil = Date.now() + 320 + Math.random() * 420;
-  }
-  return best ? best.id : null;
+  return best;
 }
+
+// Düşman hedefini 6.5-10 sn sabitler; ışın kesilirse kısa süre sonra bırakır.
+function updateEnemy(game, bot, now) {
+  const cur = bot.enemyId ? game.players.get(bot.enemyId) : null;
+  if (cur && cur.alive && now < bot.targetLockUntil) {
+    if (dist2d(bot.x, bot.z, cur.x, cur.z) <= 120) return;
+  }
+  bot.enemyId = null;
+  bot.targetLockUntil = 0;
+  const found = findEnemy(game, bot);
+  if (found) {
+    bot.enemyId = found.id;
+    bot.targetLockUntil = now + 6500 + Math.random() * 3500;
+    bot.reactionUntil = now + 320 + Math.random() * 420;
+    bot.enemySeenAt = now;
+  }
+}
+
+// --- Hareket --------------------------------------------------------------
 
 function steerAroundObstacles(bot, dx, dz) {
   let ax = dx;
@@ -209,12 +335,14 @@ function steerAroundObstacles(bot, dx, dz) {
   return { x: ax / l, z: az / l };
 }
 
-function tryMove(game, bot, dx, dz, speed, dt) {
+function tryMove(game, bot, dx, dz, speed, dt, opts) {
+  const allowWater = !!(opts && opts.allowWater);
+  const minAhead = allowWater ? -2.4 : 0.85;
   const step = speed * dt;
   let dir = steerAroundObstacles(bot, dx, dz);
 
-  // Suya girmeden yön değiştir.
-  const check = (vx, vz) => heightAt(bot.x + vx * 4.5, bot.z + vz * 4.5) > 0.85;
+  // Suya girmeden yön değiştir (tekneye binerken sığ suya girmeye izin var).
+  const check = (vx, vz) => heightAt(bot.x + vx * 4.5, bot.z + vz * 4.5) > minAhead;
   if (!check(dir.x, dir.z)) {
     let found = false;
     for (const angle of [0.8, -0.8, 1.6, -1.6, 2.4, -2.4]) {
@@ -239,7 +367,8 @@ function tryMove(game, bot, dx, dz, speed, dt) {
   nx = col.x;
   nz = col.z;
 
-  if (heightAt(nx, nz) < 0.65) {
+  const ground = heightAt(nx, nz);
+  if (ground < (allowWater ? -2.4 : 0.65)) {
     bot.vx = 0;
     bot.vz = 0;
     return false;
@@ -250,7 +379,8 @@ function tryMove(game, bot, dx, dz, speed, dt) {
   const prevZ = bot.z;
   bot.x = nx;
   bot.z = nz;
-  bot.y = heightAt(nx, nz);
+  bot.y = ground < WORLD.waterLevel - 0.55 ? WORLD.waterLevel - 0.55 : ground;
+  bot.swim = ground < WORLD.waterLevel - 0.9 && bot.y < WORLD.waterLevel + 0.6;
   const safeDt = Math.max(dt, 0.016);
   bot.vx = (nx - prevX) / safeDt;
   bot.vz = (nz - prevZ) / safeDt;
@@ -262,57 +392,330 @@ function tryMove(game, bot, dx, dz, speed, dt) {
   return true;
 }
 
-function botCombat(game, bot, enemy, now, dt) {
+// --- Taşıt kullanımı ------------------------------------------------------
+
+function waterPointForZone(def) {
+  if (!def) return null;
+  if (waterPointCache.has(def.id)) return waterPointCache.get(def.id);
+  const r = Math.hypot(def.x, def.z) || 1;
+  const ox = def.x / r;
+  const oz = def.z / r;
+  let best = null;
+  for (let d = 10; d <= 180; d += 4) {
+    const x = def.x + ox * d;
+    const z = def.z + oz * d;
+    if (terrainHeightAt(x, z) < -1.6) {
+      best = { x, z };
+      break;
+    }
+  }
+  waterPointCache.set(def.id, best);
+  return best;
+}
+
+function nearestFreeVehicle(game, bot, type, maxDist) {
+  let best = null;
+  let bestD = maxDist;
+  for (const v of game.vehicles) {
+    if (v.type !== type || v.personal) continue;
+    if (v.driver || v.passenger || v.passenger2) continue;
+    const d = dist2d(bot.x, bot.z, v.x, v.z);
+    if (d < bestD) {
+      bestD = d;
+      best = v;
+    }
+  }
+  return best;
+}
+
+function maybeStartTransport(game, bot, now) {
+  if (bot.transport || bot.inVehicle || now < bot.transportCooldownUntil) return;
+  if (!bot.goal || !bot.goalZone) return;
+  if (now < bot.retreatUntil) return;
+  const distGoal = dist2d(bot.x, bot.z, bot.goal.x, bot.goal.z);
+  if (distGoal < 150) return;
+  const def = zoneDef(bot.goalZone);
+  // Liman/fener gibi kıyı hedeflerine tekne feribotu (su geçişi kısa olsa bile).
+  if (def && COASTAL_ZONES.has(def.type)) {
+    const water = waterPointForZone(def);
+    if (water && distGoal > 55) {
+      const boat = nearestFreeVehicle(game, bot, 'boat', 150);
+      if (boat) {
+        bot.transport = { phase: 'toVeh', vid: boat.id, kind: 'boat' };
+        return;
+      }
+    }
+  }
+  if (distGoal > 220) {
+    const scooter = nearestFreeVehicle(game, bot, 'scooter', 34);
+    if (scooter) bot.transport = { phase: 'toVeh', vid: scooter.id, kind: 'scooter' };
+  }
+}
+
+function exitBotVehicle(game, bot, now) {
+  bot.transport = null;
+  bot.transportCooldownUntil = now + 10000;
+  bot.driveStuckCount = 0;
+  bot.driveCheckAt = undefined;
+  game.onExit(bot);
+  bot.objectiveUntil = 0;
+}
+
+function headingClear(v, isBoat, hx, hz) {
+  const cfg = VEHICLES[v.type];
+  for (const look of isBoat ? [8, 18] : [6, 12]) {
+    const x = v.x + hx * look;
+    const z = v.z + hz * look;
+    if (Math.abs(x) > 760 || Math.abs(z) > 760) return false;
+    if (isBoat) {
+      if (terrainHeightAt(x, z) > -0.8) return false;
+    } else {
+      if (heightAt(x, z) < 0.45) return false;
+      const col = resolveObstacleCollisions(x, z, cfg.radius * 0.7);
+      if (Math.hypot(col.x - x, col.z - z) > 0.3) return false;
+    }
+  }
+  return true;
+}
+
+function boatWaypoint(v, target) {
+  const dist = dist2d(v.x, v.z, target.x, target.z);
+  if (dist < 30) return target;
+  const r0 = Math.hypot(v.x, v.z) || 1;
+  const theta0 = Math.atan2(v.z, v.x);
+  const thetaT = Math.atan2(target.z, target.x);
+  const dTheta = normalizeAngle(thetaT - theta0);
+  if (Math.abs(dTheta) < 0.14 && r0 < BOAT_SAFE_RADIUS + 40) return target;
+  const stepAngle = theta0 + Math.sign(dTheta) * Math.min(Math.abs(dTheta), 0.42);
+  return { x: Math.cos(stepAngle) * BOAT_SAFE_RADIUS, z: Math.sin(stepAngle) * BOAT_SAFE_RADIUS };
+}
+
+function botDrive(game, bot, now, dt) {
+  const v = game.vehicle(bot.inVehicle);
+  if (!v || v.driver !== bot.id) {
+    bot.transport = null;
+    if (bot.inVehicle) game.onExit(bot);
+    return;
+  }
+  const isBoat = v.type === 'boat';
+  const cfg = VEHICLES[v.type];
+  if (!bot.transport || bot.transport.phase !== 'drive') {
+    bot.transport = { phase: 'drive', vid: v.id, until: now + 110000 };
+  }
+  const tr = bot.transport;
+  tr.until = tr.until || now + 110000;
+
+  const def = zoneDef(bot.goalZone);
+  let target = null;
+  if (isBoat) {
+    target = waterPointForZone(def);
+  } else if (bot.goal) {
+    target = bot.goal;
+  }
+  if (!target || now > tr.until) {
+    exitBotVehicle(game, bot, now);
+    return;
+  }
+
+  const distToTarget = dist2d(v.x, v.z, target.x, target.z);
+  if (isBoat ? distToTarget < 24 : distToTarget < 26) {
+    exitBotVehicle(game, bot, now);
+    return;
+  }
+
+  const wp = isBoat ? boatWaypoint(v, target) : target;
+  const desired = Math.atan2(wp.x - v.x, wp.z - v.z);
+  let dirX = Math.sin(v.ry);
+  let dirZ = Math.cos(v.ry);
+  const clearNow = headingClear(v, isBoat, dirX, dirZ);
+  let delta;
+  if (!clearNow) {
+    let alt = null;
+    for (const off of [0.45, -0.45, 0.9, -0.9, 1.4, -1.4, 1.9, -1.9]) {
+      const a = v.ry + off;
+      if (headingClear(v, isBoat, Math.sin(a), Math.cos(a))) {
+        alt = a;
+        break;
+      }
+    }
+    if (alt !== null) {
+      delta = angleDelta(v.ry, alt);
+      v.speed = Math.max(0, v.speed - cfg.brake * 0.5 * dt);
+    } else {
+      delta = 0;
+      v.speed = Math.max(-cfg.reverseSpeed * 0.6, v.speed - cfg.brake * dt);
+    }
+  } else {
+    delta = angleDelta(v.ry, desired);
+  }
+  const maxTurn = cfg.turnRate * dt;
+  v.ry = normalizeAngle(v.ry + clamp(delta, -maxTurn, maxTurn));
+  dirX = Math.sin(v.ry);
+  dirZ = Math.cos(v.ry);
+  const aligned = Math.abs(angleDelta(v.ry, desired)) < 0.7;
+  const cruise = cfg.maxSpeed * (aligned && clearNow ? 0.84 : 0.45);
+  v.speed = clamp(
+    v.speed + clamp(cruise - v.speed, -cfg.brake * dt, cfg.accel * dt),
+    -cfg.reverseSpeed * 0.6,
+    cfg.maxSpeed + 1,
+  );
+
+  let nx = v.x + dirX * v.speed * dt;
+  let nz = v.z + dirZ * v.speed * dt;
+  if (isBoat) {
+    if (terrainHeightAt(nx, nz) > -0.6) {
+      nx = v.x;
+      nz = v.z;
+      v.speed *= 0.25;
+    }
+  } else {
+    if (heightAt(nx, nz) < 0.45) {
+      nx = v.x;
+      nz = v.z;
+      v.speed *= 0.2;
+    } else {
+      const col = resolveObstacleCollisions(nx, nz, cfg.radius * 0.7);
+      if (Math.hypot(col.x - nx, col.z - nz) > 0.4) {
+        nx = col.x;
+        nz = col.z;
+        v.speed *= 0.35;
+      }
+    }
+  }
+  nx = clamp(nx, -770, 770);
+  nz = clamp(nz, -770, 770);
+  const moved = Math.hypot(nx - v.x, nz - v.z);
+  v.x = nx;
+  v.z = nz;
+  if (isBoat) {
+    const seabed = terrainHeightAt(v.x, v.z);
+    v.y = seabed > 0.2 ? seabed + 0.25 : WORLD.waterLevel + 0.28;
+  } else {
+    v.y = Math.max(WORLD.waterLevel + 0.3, heightAt(v.x, v.z) + 0.35);
+  }
+  v.rx = 0;
+  v.rz = 0;
+  v.lastUpdate = now;
+  v.moveBudget = 2.0;
+
+  for (const id of [v.driver, v.passenger, v.passenger2]) {
+    if (!id) continue;
+    const occ = game.players.get(id);
+    if (occ && occ.inVehicle === v.id) {
+      game.syncOccupant(occ);
+      if (occ.bot) {
+        occ.yaw = v.ry;
+        occ.pitch = 0;
+        occ.aim = false;
+        occ.crouching = false;
+        occ.crouch = false;
+      }
+    }
+  }
+  bot.yaw = v.ry;
+  bot.pitch = 0;
+  if (bot.telemetry) bot.telemetry.distance += moved;
+
+  if (now >= (bot.driveCheckAt || 0)) {
+    const progressed = Math.hypot(v.x - (bot.driveRefX ?? v.x), v.z - (bot.driveRefZ ?? v.z));
+    bot.driveRefX = v.x;
+    bot.driveRefZ = v.z;
+    bot.driveCheckAt = now + 1600;
+    if (progressed < 2.5) {
+      bot.driveStuckCount = (bot.driveStuckCount || 0) + 1;
+      if (bot.driveStuckCount >= 3) {
+        exitBotVehicle(game, bot, now);
+        return;
+      }
+    } else {
+      bot.driveStuckCount = 0;
+    }
+  }
+  if (now - (v.broadcastAt || 0) > 80) {
+    v.broadcastAt = now;
+    game.broadcast({ t: 'vehState', vehicle: game.vehicleSnapshot(v) });
+  }
+}
+
+// --- Çatışma --------------------------------------------------------------
+
+// Hitscan silahlarda gecikme telafisi yoktur; nişan doğrudan hedefe verilir.
+function aimDir(game, bot, enemy, weapon, extraError) {
   const eye = game.eyePos(bot);
   const target = game.eyePos(enemy);
   const dist = Math.hypot(enemy.x - bot.x, enemy.z - bot.z);
-  const weapon = weaponFor(bot.weapon);
-
-  const lead = dist / 420;
-  const aim = normalize(
-    target.x + (enemy.vx || 0) * lead - eye.x,
-    target.y - eye.y - 0.12,
-    target.z + (enemy.vz || 0) * lead - eye.z,
-  );
-  const error = (weapon.id === 'sniper' ? 0.004 : weapon.id === 'shotgun' ? 0.03 : 0.017) + dist * 0.00012;
+  const aim = normalize(target.x - eye.x, target.y - eye.y - 0.12, target.z - eye.z);
+  const error = (weapon.id === 'sniper' ? 0.0012 : weapon.id === 'shotgun' ? 0.014 : 0.007)
+    + dist * 0.00005 + extraError;
   const dir = coneDirection(aim, error);
   bot.yaw = Math.atan2(-dir.x, -dir.z);
   bot.pitch = Math.asin(Math.max(-1, Math.min(1, dir.y)));
+  return { dir, dist };
+}
 
-  // Mesafeyi koru ve yanlara kaç.
-  if (now > bot.strafeSwitch) {
-    bot.strafeDir *= -1;
-    bot.strafeSwitch = now + 900 + Math.random() * 1200;
-  }
-  const toX = (enemy.x - bot.x) / (dist || 1);
-  const toZ = (enemy.z - bot.z) / (dist || 1);
-  let mx = -toZ * bot.strafeDir;
-  let mz = toX * bot.strafeDir;
-  if (dist < 11) {
-    mx -= toX * 0.9;
-    mz -= toZ * 0.9;
-  } else if (dist > 52 && weapon.id !== 'sniper') {
-    mx += toX * 0.7;
-    mz += toZ * 0.7;
-  }
-  const ml = Math.hypot(mx, mz) || 1;
-  tryMove(game, bot, mx / ml, mz / ml, 4.2, dt);
-  bot.yaw = Math.atan2(-dir.x, -dir.z);
-  bot.pitch = Math.asin(Math.max(-1, Math.min(1, dir.y)));
+function botCombat(game, bot, enemy, now, dt) {
+  const weapon = weaponFor(bot.weapon);
+  const { dir, dist } = aimDir(game, bot, enemy, weapon, 0);
   bot.aim = true;
   bot.crouch = !!bot.reloadingUntil || dist > 38;
 
-  if (now < bot.reactionUntil || now < bot.nextShotAt) return;
-  if (weapon.id === 'shotgun' && dist > 34) return;
-  if (weapon.id === 'sniper' && dist < 16) return;
-  if (bot.ammo <= 0) {
-    if (bot.reserve <= 0) {
-      bot.reserve = weapon.reserve;
-      if (bot.loadout && bot.loadout[bot.weapon]) bot.loadout[bot.weapon].reserve = bot.reserve;
-    }
-    game.startReload(bot);
+  const inRange = weapon.id === 'shotgun' ? dist <= 34 : weapon.id === 'sniper' ? dist >= 16 : true;
+  const hasAmmo = bot.ammo > 0 || bot.reserve > 0;
+  const reloading = bot.reloadingUntil && now < bot.reloadingUntil;
+  const readyAt = Math.max(bot.reactionUntil, bot.nextShotAt);
+  // Atış penceresi yaklaşırken kısa süre sabit dur: hareket saçılması eklenmesin.
+  const holdStill = !reloading && hasAmmo && inRange && now + 240 >= readyAt;
+
+  if (reloading) {
     bot.crouch = true;
-    bot.nextShotAt = now + 1600;
+  } else if (!holdStill) {
+    if (now > bot.strafeSwitch) {
+      bot.strafeDir *= -1;
+      bot.strafeSwitch = now + 900 + Math.random() * 1200;
+    }
+    const toX = (enemy.x - bot.x) / (dist || 1);
+    const toZ = (enemy.z - bot.z) / (dist || 1);
+    if (weapon.id === 'shotgun' && dist > 24) {
+      // Av tüfeği ancak yakın mesafede etkili: doğrudan hedefe kapan.
+      tryMove(game, bot, toX, toZ, 4.8, dt);
+    } else {
+      let mx = -toZ * bot.strafeDir;
+      let mz = toX * bot.strafeDir;
+      if (dist < 11) {
+        mx -= toX * 0.9;
+        mz -= toZ * 0.9;
+      } else if (weapon.id === 'sniper') {
+        if (dist < 24) {
+          mx -= toX * 1.1;
+          mz -= toZ * 1.1;
+        }
+      } else if (dist > 44) {
+        // Tabanca/LMG saçılması uzakta büyük: yan kaçışı azaltıp mesafeyi kapat.
+        mx = mx * 0.55 + toX * 1.1;
+        mz = mz * 0.55 + toZ * 1.1;
+      }
+      const ml = Math.hypot(mx, mz) || 1;
+      tryMove(game, bot, mx / ml, mz / ml, 4.2, dt);
+    }
+    bot.yaw = Math.atan2(-dir.x, -dir.z);
+    bot.pitch = Math.asin(Math.max(-1, Math.min(1, dir.y)));
+  } else {
+    bot.moving = false;
+    bot.sprint = false;
+    bot.vx = 0;
+    bot.vz = 0;
+  }
+
+  if (reloading || now < bot.reactionUntil || now < bot.nextShotAt) return;
+  if (!inRange) return;
+  if (bot.ammo <= 0) {
+    // Sınırsız yedek mermi yok: yedek bittiyse şarjör doldurma döngüsüne girilmez.
+    if (bot.reserve > 0) {
+      game.startReload(bot);
+      if (bot.telemetry) bot.telemetry.reloads++;
+    }
+    bot.crouch = true;
+    bot.nextShotAt = now + 900;
     return;
   }
   game.fireWeapon(bot, dir);
@@ -329,60 +732,131 @@ function botCombat(game, bot, enemy, now, dt) {
   }
 }
 
-export function botTick(game, bot, now, dt) {
-  if (!bot.alive) {
-    if (now >= bot.respawnAt) game.respawnPlayer(bot, randomBotWeapon());
-    return;
-  }
-  bot.moving = false;
-  bot.sprint = false;
-  bot.aim = false;
-  bot.crouch = false;
-  bot.vx = 0;
-  bot.vz = 0;
+// --- Geri çekilme ---------------------------------------------------------
 
-  if (now >= bot.nextThink) {
-    bot.nextThink = now + 200 + Math.random() * 160;
-    bot.enemyId = findEnemy(game, bot);
-    if (!bot.enemyId) chooseObjective(game, bot);
+function botRetreat(game, bot, enemy, weapon, now, dt) {
+  let target = null;
+  let bestD = Infinity;
+  for (const def of ZONES) {
+    const st = game.zones.find((z) => z.id === def.id);
+    if (!st || st.owner !== bot.team) continue;
+    const d = dist2d(bot.x, bot.z, def.x, def.z);
+    if (d < bestD) {
+      bestD = d;
+      target = def;
+    }
+  }
+  if (!target) target = zoneDef(bot.team === 'red' ? 'red_hq' : 'blue_hq') || ZONES[0];
+  let dx = target.x - bot.x;
+  let dz = target.z - bot.z;
+  if (enemy) {
+    const ex = bot.x - enemy.x;
+    const ez = bot.z - enemy.z;
+    const el = Math.hypot(ex, ez) || 1;
+    dx += (ex / el) * 30;
+    dz += (ez / el) * 30;
+  }
+  const dl = Math.hypot(dx, dz) || 1;
+
+  // Geri çekilirken şarjörü doldur.
+  if (!weapon.melee && bot.reloadingUntil === 0 && bot.ammo < weapon.magSize && bot.reserve > 0) {
+    game.startReload(bot);
+    if (bot.telemetry) bot.telemetry.reloads++;
   }
 
-  const enemy = bot.enemyId ? game.players.get(bot.enemyId) : null;
+  // Köşeye sıkışınca ateş et.
   if (enemy && enemy.alive) {
     const d = dist2d(bot.x, bot.z, enemy.x, enemy.z);
-    const eye = game.eyePos(bot);
-    if (d < 120 && lineOfSight(eye.x, eye.y, eye.z, enemy.x, enemy.y + 1.05, enemy.z, d + 4)) {
-      botCombat(game, bot, enemy, now, dt);
-      return;
+    if (d < 20) {
+      const { dir } = aimDir(game, bot, enemy, weapon, 0.004);
+      bot.aim = true;
+      const reloading = bot.reloadingUntil && now < bot.reloadingUntil;
+      if (!reloading && now >= bot.reactionUntil && now >= bot.nextShotAt && bot.ammo > 0) {
+        game.fireWeapon(bot, dir);
+        bot.nextShotAt = now + Math.max((60 / weapon.rpm) * 1000 * 1.4, 260);
+      }
     }
-    bot.enemyId = null;
-  } else if (bot.enemyId) {
-    bot.enemyId = null;
   }
+  tryMove(game, bot, dx / dl, dz / dl, 8.4, dt);
+}
 
-  // Hedef bölgeye yürü.
-  if (!bot.goal) chooseObjective(game, bot);
+// --- Hedefe yürüme --------------------------------------------------------
+
+function botWalkObjective(game, bot, weapon, now, dt) {
+  // Şarjör planı: sakin anda düşük şarjörü doldur.
+  if (!weapon.melee && bot.reloadingUntil === 0 && bot.ammo < Math.floor(weapon.magSize * 0.35) && bot.reserve > 0) {
+    game.startReload(bot);
+    if (bot.telemetry) bot.telemetry.reloads++;
+  }
+  if (!bot.goal && !bot.transport) return;
+
   let goal = bot.goal;
-  if (!goal) return;
-  const d = dist2d(bot.x, bot.z, goal.x, goal.z);
-  if (d < 3.5) {
-    if (Math.random() < 0.35) chooseObjective(game, bot);
-    else {
-      const a = Math.random() * Math.PI * 2;
-      bot.goal = { x: goal.x + Math.cos(a) * 7, z: goal.z + Math.sin(a) * 7 };
+  let transportApproach = false;
+  let allowWater = false;
+
+  if (bot.transport && bot.transport.phase === 'toVeh') {
+    const v = game.vehicle(bot.transport.vid);
+    if (!v || v.type !== bot.transport.kind || v.driver || v.passenger || v.passenger2) {
+      bot.transport = null;
+      bot.transportCooldownUntil = now + 4000;
+    } else {
+      const dv = dist2d(bot.x, bot.z, v.x, v.z);
+      const enterDist = VEHICLES[v.type].enterRadius + 2.5;
+      if (dv <= enterDist && bot.alive) {
+        game.onEnter(bot, { vid: v.id });
+        if (bot.inVehicle === v.id) {
+          bot.transport.phase = 'drive';
+          bot.transport.until = now + 110000;
+          bot.driveCheckAt = now + 1600;
+          bot.driveRefX = v.x;
+          bot.driveRefZ = v.z;
+          bot.driveStuckCount = 0;
+          if (bot.telemetry) bot.telemetry.vehicleRides++;
+          bot.goal = null;
+          bot.objectiveUntil = 0;
+          return;
+        }
+        bot.transport = null;
+        bot.transportCooldownUntil = now + 4000;
+      } else {
+        goal = { x: v.x, z: v.z };
+        transportApproach = true;
+        // Sığ suya girip tekneye binmeye izin ver (kıyıya yakın botlar için).
+        allowWater = v.type === 'boat' && dv < 60;
+      }
     }
-    goal = bot.goal;
   }
 
+  if (!goal) return;
   let dx = goal.x - bot.x;
   let dz = goal.z - bot.z;
+  let d = Math.hypot(dx, dz);
+
+  if (!transportApproach && d < 3.5) {
+    // Bölge içinde kal; hedef noktası sabit, yalnızca ara sıra küçük yer değiştir.
+    if (now >= (bot.wanderAt || 0)) {
+      bot.wanderAt = now + 3500 + Math.random() * 3000;
+      const def = zoneDef(bot.goalZone);
+      if (def) {
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.random() * def.captureRadius * 0.55;
+        bot.goal = { x: def.x + Math.cos(a) * r, z: def.z + Math.sin(a) * r };
+        goal = bot.goal;
+        dx = goal.x - bot.x;
+        dz = goal.z - bot.z;
+        d = Math.hypot(dx, dz);
+      }
+    }
+    if (d < 0.5) return;
+  }
+
   if (now < bot.detourUntil) {
     dx = Math.cos(bot.detourAngle);
     dz = Math.sin(bot.detourAngle);
   }
   const dl = Math.hypot(dx, dz) || 1;
-  const moveSpeed = d > 45 ? 7.6 : 5.6;
-  const moved = tryMove(game, bot, dx / dl, dz / dl, moveSpeed, dt);
+  const moveSpeed = transportApproach ? 6.6 : d > 45 ? 7.6 : 5.6;
+  const moved = tryMove(game, bot, dx / dl, dz / dl, moveSpeed, dt, allowWater ? { allowWater: true } : undefined);
 
   // Sıkışma kontrolü (engelde yerinde sayma durumu)
   if (now - (bot.stuckAt || 0) > 850) {
@@ -404,4 +878,76 @@ export function botTick(game, bot, now, dt) {
   } else if (now >= bot.detourUntil) {
     bot.detourUntil = 0;
   }
+}
+
+// --- Ana güncelleme -------------------------------------------------------
+
+export function botTick(game, bot, now, dt) {
+  if (!bot.alive) {
+    if (now >= bot.respawnAt) game.respawnPlayer(bot, bot.roleWeapon || bot.weapon);
+    return;
+  }
+  if (bot.transport && bot.transport.phase === 'drive' && !bot.inVehicle) bot.transport = null;
+  if (bot.inVehicle) {
+    botDrive(game, bot, now, dt);
+    return;
+  }
+
+  bot.moving = false;
+  bot.sprint = false;
+  bot.aim = false;
+  bot.crouch = false;
+  bot.vx = 0;
+  bot.vz = 0;
+  const wasX = bot.x;
+  const wasZ = bot.z;
+  const weapon = weaponFor(bot.weapon);
+
+  // Karar döngüsü (hedef kilidi + hedef seçimi burada, ~5/sn).
+  if (now >= bot.nextThink) {
+    bot.nextThink = now + 200 + Math.random() * 160;
+    updateEnemy(game, bot, now);
+    if (!bot.enemyId && needsObjective(game, bot, now)) chooseObjective(game, bot, now);
+    maybeStartTransport(game, bot, now);
+  }
+
+  // Düşük can veya mermi tükenmesi geri çekilmeyi tetikler.
+  const hpLow = bot.hp <= LOW_HEALTH;
+  const dry = !weapon.melee && bot.ammo <= 0 && bot.reserve <= 0;
+  if ((hpLow || dry) && now >= (bot.retreatCooldownUntil || 0) && now >= (bot.retreatUntil || 0)) {
+    bot.retreatUntil = now + 4500 + Math.random() * 2500;
+    bot.retreatCooldownUntil = bot.retreatUntil + 5000;
+    if (bot.telemetry) bot.telemetry.retreats++;
+    bot.enemyId = null;
+    bot.targetLockUntil = 0;
+    bot.objectiveUntil = 0;
+    bot.transport = null;
+  }
+
+  const enemy = bot.enemyId ? game.players.get(bot.enemyId) : null;
+  let enemyVisible = false;
+  if (enemy && enemy.alive) {
+    const d = dist2d(bot.x, bot.z, enemy.x, enemy.z);
+    const eye = game.eyePos(bot);
+    if (d < 120 && lineOfSight(eye.x, eye.y, eye.z, enemy.x, enemy.y + 1.05, enemy.z, d + 4)) {
+      enemyVisible = true;
+      bot.enemySeenAt = now;
+    } else if (now >= bot.targetLockUntil || now - (bot.enemySeenAt || 0) > 1500) {
+      bot.enemyId = null;
+      bot.targetLockUntil = 0;
+    }
+  } else if (bot.enemyId) {
+    bot.enemyId = null;
+    bot.targetLockUntil = 0;
+  }
+
+  if (now < bot.retreatUntil) {
+    botRetreat(game, bot, enemyVisible ? enemy : null, weapon, now, dt);
+  } else if (enemyVisible) {
+    botCombat(game, bot, enemy, now, dt);
+  } else {
+    botWalkObjective(game, bot, weapon, now, dt);
+  }
+
+  if (bot.telemetry) bot.telemetry.distance += Math.hypot(bot.x - wasX, bot.z - wasZ);
 }

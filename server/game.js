@@ -7,7 +7,7 @@ import {
   resolveObstacleCollisions, raySphere, terrainRay, rayObstacle, lineOfSight, seatPosition, createVehicleSpawns,
 } from '../shared/map.js';
 import { WEAPONS, weaponFor, isPrimaryWeapon, damageAtRange, createLoadout } from '../shared/weapons.js';
-import { botTick, createBotPlayer, randomBotWeapon } from './bots.js';
+import { botTick, createBotPlayer, resetBot } from './bots.js';
 
 const MAX_TEAM = 12;
 const TARGET_TEAM = 6;
@@ -888,6 +888,10 @@ export class Game {
       hit: hitType,
       target: [...hits.keys()][0] || null,
     });
+    if (shooter.bot && shooter.telemetry) {
+      shooter.telemetry.shots++;
+      if (hits.size > 0) shooter.telemetry.hits++;
+    }
 
     for (const hit of hits.values()) {
       const killed = this.applyDamage(hit.player, hit.amount, shooter, weapon, hit.head, hit.dir);
@@ -1468,7 +1472,8 @@ export class Game {
       p.captures = 0;
       p.streak = 0;
       p.respawnAt = 0;
-      this.spawnPlayer(p, p.weapon);
+      if (p.bot) resetBot(p);
+      this.spawnPlayer(p, p.bot ? (p.roleWeapon || p.weapon) : p.weapon);
     }
     this.broadcast({
       t: 'matchReset',
@@ -1553,7 +1558,7 @@ export class Game {
       if (p.spawnProtectUntil && now > p.spawnProtectUntil) p.spawnProtectUntil = 0;
       if (!p.alive) {
         if (!this.match.over) {
-          if (p.bot && now >= p.respawnAt) this.respawnPlayer(p, randomBotWeapon());
+          if (p.bot && now >= p.respawnAt) this.respawnPlayer(p, p.roleWeapon || p.weapon);
           else if (!p.bot && p.respawnAt && now > p.respawnAt + 20000) this.respawnPlayer(p);
         }
         continue;
@@ -1747,7 +1752,42 @@ export class Game {
         blue: [...this.players.values()].filter((p) => p.team === 'blue').length,
       },
       match: this.matchSnapshot(),
+      botTelemetry: this.botTelemetrySummary(),
       uptime: Math.round((Date.now() - this.startedAt) / 1000),
     };
+  }
+
+  // Bot telemetrisi: rol/takım bazında isabet, mesafe, geri çekilme ve taşıt kullanımı.
+  botTelemetrySummary() {
+    const empty = () => ({
+      bots: 0, kills: 0, deaths: 0, captures: 0, shots: 0, hits: 0, accuracy: 0,
+      distance: 0, reloads: 0, retreats: 0, vehicleRides: 0, objectiveSwitches: 0,
+    });
+    const byTeam = { red: empty(), blue: empty() };
+    const byRole = {};
+    for (const p of this.players.values()) {
+      if (!p.bot) continue;
+      const tr = p.telemetry || {};
+      const role = p.roleWeapon || p.weapon;
+      const bucket = byRole[role] || (byRole[role] = empty());
+      for (const b of [byTeam[p.team] || byTeam.red, bucket]) {
+        b.bots++;
+        b.kills += p.kills || 0;
+        b.deaths += p.deaths || 0;
+        b.captures += p.captures || 0;
+        b.shots += tr.shots || 0;
+        b.hits += tr.hits || 0;
+        b.distance += tr.distance || 0;
+        b.reloads += tr.reloads || 0;
+        b.retreats += tr.retreats || 0;
+        b.vehicleRides += tr.vehicleRides || 0;
+        b.objectiveSwitches += tr.objectiveSwitches || 0;
+      }
+    }
+    for (const b of [...Object.values(byTeam), ...Object.values(byRole)]) {
+      b.accuracy = b.shots > 0 ? Math.round((b.hits / b.shots) * 1000) / 1000 : 0;
+      b.distance = Math.round(b.distance);
+    }
+    return { byTeam, byRole };
   }
 }
