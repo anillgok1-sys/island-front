@@ -288,7 +288,7 @@ export class WeaponSystem {
       const end = item && item.isVector3 ? item : (item && item.point ? item.point : this.traceVisual(origin, dir, w.range));
       const type = item && item.type ? item.type : hitType;
       this.spawnTracer(muzzle, end);
-      this.spawnImpact(end, type);
+      if (type === 'player' || type === 'world') this.spawnImpact(end, type);
     }
     return list[0];
   }
@@ -311,7 +311,9 @@ export class WeaponSystem {
     for (const e of msg.e || []) {
       const end = new THREE.Vector3(e[0], e[1], e[2]);
       this.spawnTracer(origin, end);
-      this.spawnImpact(end, msg.hit === 'player' ? 'player' : 'world');
+      if (msg.hit === 'player' || msg.hit === 'world') {
+        this.spawnImpact(end, msg.hit === 'player' ? 'player' : 'world');
+      }
     }
   }
 

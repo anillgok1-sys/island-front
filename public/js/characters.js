@@ -380,6 +380,23 @@ export class Character {
     this.hpFill.scale.set(1.08, 0.06, 1);
     this.hpFill.position.y = 2.18;
     this.root.add(this.hpFill);
+
+    const protectColor = player.team === 'blue' ? 0x78b7ff : 0xff8f88;
+    this.protectRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.52, 0.64, 28),
+      new THREE.MeshBasicMaterial({
+        color: protectColor,
+        transparent: true,
+        opacity: 0.5,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+    this.protectRing.rotation.x = -Math.PI / 2;
+    this.protectRing.position.y = 0.04;
+    this.protectRing.visible = false;
+    this.root.add(this.protectRing);
+
     this.isLocal = !!player.isLocal;
 
     this.target = {
@@ -474,6 +491,10 @@ export class Character {
     this.hpBg.visible = showHudSprites;
     this.hpFill.visible = showHudSprites;
     this.nameplate.visible = showHudSprites;
+    this.protectRing.visible = alive && !this.seated && !!p.protect;
+    if (this.protectRing.visible) {
+      this.protectRing.material.opacity = 0.35 + Math.sin(now * 0.006) * 0.15;
+    }
 
     if (!alive) return;
 
@@ -595,6 +616,8 @@ export class Character {
   dispose() {
     this.scene.remove(this.root);
     disposeRoot(this.root);
+    this.protectRing.geometry.dispose();
+    this.protectRing.material.dispose();
   }
 }
 

@@ -127,8 +127,10 @@ function chooseObjective(game, bot) {
     const enemies = st.counts[bot.team === 'red' ? 'blue' : 'red'];
     if (enemies > 0) {
       const d = dist2d(bot.x, bot.z, def.x, def.z);
-      if (d < 240 && d < defendScore) {
-        defendScore = d;
+      // İlerlemesi %30'u geçen baskın 200 m daha yakın sayılır, menzil 320 m'dir.
+      const score = d - (st.progress > 30 ? 200 : 0);
+      if (d < 320 && score < defendScore) {
+        defendScore = score;
         defend = def;
       }
     }
@@ -147,7 +149,7 @@ function chooseObjective(game, bot) {
   for (const def of defs) {
     const st = zoneState.get(def.id);
     if (!st || st.owner === bot.team) continue;
-    if (def.type === 'hq' && ownedNonHq < 3) continue;
+    if (def.type === 'hq' && def.team !== bot.team && ownedNonHq < 3) continue;
     const d = dist2d(bot.x, bot.z, def.x, def.z);
     const progressBonus = st.progress > 0 ? st.progress * 1.4 : 0;
     candidates.push({ def, weight: d - progressBonus + Math.random() * 140 });
@@ -176,6 +178,7 @@ function findEnemy(game, bot) {
   const eye = game.eyePos(bot);
   for (const other of game.players.values()) {
     if (!other.alive || other.team === bot.team || other.id === bot.id) continue;
+    if (Date.now() < other.spawnProtectUntil) continue;
     const d = dist2d(bot.x, bot.z, other.x, other.z);
     if (d > bestDist) continue;
     if (!lineOfSight(eye.x, eye.y, eye.z, other.x, other.y + 1.1, other.z, d + 4)) continue;
@@ -303,6 +306,10 @@ function botCombat(game, bot, enemy, now, dt) {
   if (weapon.id === 'shotgun' && dist > 34) return;
   if (weapon.id === 'sniper' && dist < 16) return;
   if (bot.ammo <= 0) {
+    if (bot.reserve <= 0) {
+      bot.reserve = weapon.reserve;
+      if (bot.loadout && bot.loadout[bot.weapon]) bot.loadout[bot.weapon].reserve = bot.reserve;
+    }
     game.startReload(bot);
     bot.crouch = true;
     bot.nextShotAt = now + 1600;

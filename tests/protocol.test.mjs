@@ -344,9 +344,12 @@ test('Oyun kuralları: bölge ele geçirme, komuta kilidi, tekne koltukları ve 
   const villageState = game.zones.find((z) => z.id === 'village');
   villageState.owner = null;
   villageState.progress = 0;
+  villageState.capturingTeam = null;
   villageState.lastNotice = 0;
+  villageState.contribution = {};
   game.scores.blue = 0;
   p1.captures = 0;
+  p1.score = 0;
   p1.team = 'blue';
   p1.alive = true;
   p1.hp = PLAYER.maxHealth;
@@ -361,6 +364,47 @@ test('Oyun kuralları: bölge ele geçirme, komuta kilidi, tekne koltukları ve 
   assert.equal(villageState.owner, 'blue');
   assert.equal(game.scores.blue, MATCH.captureScore);
   assert.equal(p1.captures, 1);
+  assert.equal(p1.score, MATCH.capturePlayerScore, 'Bölgeyi alan oyuncuya kişisel skor verilmeli');
+  assert.equal(game.playerSnapshot(p1).captures, 1, 'Snapshot oyuncunun bölge sayısını içermeli');
+  assert.ok(
+    ws1.sent.some((m) => m.t === 'capBonus' && m.zone === 'village' && m.points === MATCH.capturePlayerScore),
+    'Katkı veren oyuncuya bölge puanı bildirimi gitmeli',
+  );
+
+  // Kısmi katkı: bölgeyi yarıda bırakıp ölen oyuncu, katkısı oranında puan almalı.
+  const harbor = ZONES.find((z) => z.id === 'harbor');
+  const harborState = game.zones.find((z) => z.id === 'harbor');
+  harborState.owner = null;
+  harborState.progress = 0;
+  harborState.capturingTeam = null;
+  harborState.contribution = {};
+  game.scores.blue = 0;
+  p1.score = 0;
+  p1.captures = 0;
+  p1.alive = true;
+  p1.inVehicle = null;
+  p1.x = harbor.x;
+  p1.z = harbor.z;
+  p2.alive = false;
+  for (let i = 0; i < 3; i++) game.updateZones(1, Date.now());
+  assert.equal(p1.score, 0, 'Bölge dönmeden puan verilmemeli');
+  assert.ok(harborState.progress > 45, 'Kısmi ilerleme birikmeli');
+
+  p1.alive = false; // Ölüm, biriken katkıyı silmemeli.
+  p2.team = 'blue';
+  p2.alive = true;
+  p2.hp = PLAYER.maxHealth;
+  p2.inVehicle = null;
+  p2.x = harbor.x;
+  p2.z = harbor.z;
+  for (let i = 0; i < 5; i++) game.updateZones(1, Date.now());
+  assert.equal(harborState.owner, 'blue');
+  assert.equal(p1.score, 5, 'Yarıda ölen katkıcı, katkısı oranında puan almalı');
+  assert.equal(p2.score, 5, 'Kalan ilerlemeyi yapan oyuncu puan almalı');
+  assert.equal(p1.captures, 1, 'Anlamlı katkı bölge sayısına yazılmalı');
+  assert.deepEqual(harborState.contribution, {}, 'Bölge döndükten sonra katkı sıfırlanmalı');
+  p1.alive = true;
+  p1.hp = PLAYER.maxHealth;
 
   // Düşman komuta üssü, 3 sivil bölge olmadan ilerlememeli.
   const redHq = game.zones.find((z) => z.id === 'red_hq');
@@ -378,6 +422,21 @@ test('Oyun kuralları: bölge ele geçirme, komuta kilidi, tekne koltukları ve 
   game.updateZones(1, Date.now());
   assert.ok(redHq.progress > 0);
 
+  // Komuta üssü artık maçı bitirmez: büyük puan bonusu verir ve el değiştirir.
+  const blueScoreBeforeHq = game.scores.blue;
+  for (let i = 0; i < 12; i++) game.updateZones(1, Date.now());
+  assert.equal(redHq.owner, 'blue', 'Komuta üssü ele geçirilebilmeli');
+  assert.equal(game.scores.blue, blueScoreBeforeHq + MATCH.hqCaptureScore, 'HQ bonusu takım skoruna yazılmalı');
+  assert.equal(game.match.over, false, 'HQ ele geçirme maç bitirmemeli');
+  assert.ok(ws1.sent.some((m) => m.t === 'zone' && m.id === 'red_hq' && m.hq === true), 'HQ olayı işaretlenmeli');
+
+  // Asıl sahip, 3 bölge koşulu olmadan üssünü geri alabilmeli.
+  p1.team = 'red';
+  for (let i = 0; i < 10; i++) game.updateZones(1, Date.now());
+  assert.equal(redHq.owner, 'red', 'Asıl sahip üssünü geri alabilmeli');
+  assert.equal(game.match.over, false, 'Geri alma da maç bitirmemeli');
+  p1.team = 'blue';
+
   // Ölüm ve yeniden doğma akışı.
   p2.alive = true;
   p2.hp = PLAYER.maxHealth;
@@ -393,6 +452,10 @@ test('Oyun kuralları: bölge ele geçirme, komuta kilidi, tekne koltukları ve 
   assert.equal(p2.deaths, deathsBefore + 1);
   assert.ok(p2.respawnAt > Date.now());
   assert.ok(ws2.sent.some((m) => m.t === 'dead' && m.by === p1.id));
+  const killMsg = ws1.sent.find((m) => m.t === 'kill' && m.victim === p2.id);
+  assert.ok(killMsg, 'Öldürme olayı yayınlanmalı');
+  assert.equal(killMsg.killerTeam, 'blue');
+  assert.equal(killMsg.victimTeam, 'red');
 
   p2.respawnAt = Date.now() - 1;
   game.onRespawn(p2, { weapon: 'sniper' });

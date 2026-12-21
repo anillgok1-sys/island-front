@@ -1,6 +1,6 @@
 // Island Front istemcisi: sahne, yerel fizik, 1./3. şahıs kamera, silah hotbar, araçlar ve ağ akışı.
 import * as THREE from '/vendor/three.module.js';
-import { PLAYER, TEAMS, WORLD, clamp } from '/shared/config.js';
+import { PLAYER, TEAMS, WORLD, MATCH, clamp } from '/shared/config.js';
 import {
   heightAt, slopeAt, queryObstacles, OBSTACLE_HASH,
   resolveObstacleCollisions, raySphere, terrainRay, rayObstacle,
@@ -72,7 +72,7 @@ export class Game {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.04;
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(
@@ -292,6 +292,7 @@ export class Game {
     this.net.on('dead', (m) => this.onDead(m));
     this.net.on('kill', (m) => this.onKill(m));
     this.net.on('zone', (m) => this.onZone(m));
+    this.net.on('capBonus', (m) => this.onCapBonus(m));
     this.net.on('notice', (m) => this.onNotice(m));
     this.net.on('entered', (m) => this.onEntered(m));
     this.net.on('exited', (m) => this.onExited(m));
@@ -322,7 +323,10 @@ export class Game {
       this.net.join({ name: data.name, team: data.team, weapon: data.weapon });
     } catch (err) {
       this.input.unlock();
-      this.hud.showMenuError(err && err.message ? err.message : 'Sunucuya bağlanılamadı.');
+      if (this.pendingJoin) {
+        this.pendingJoin = null;
+        this.hud.showMenuError(err && err.message ? err.message : 'Sunucuya bağlanılamadı.');
+      }
     }
   }
 
@@ -364,6 +368,7 @@ export class Game {
     }
     this.snapshot.you = this.you;
     this.hud.you = this.you;
+    this.pendingJoin = null;
 
     this.pitch = 0;
     this.velocity.set(0, 0, 0);
@@ -492,8 +497,9 @@ export class Game {
   }
 
   onHitmark(m) {
-    this.hud.showHitmark(!!m.head, !!m.kill);
-    this.audio.hit(!!m.head);
+    const blocked = !!m.protected;
+    this.hud.showHitmark(!!m.head && !blocked, !!m.kill, blocked);
+    if (!blocked) this.audio.hit(!!m.head);
   }
 
   onDamage(m) {
@@ -550,19 +556,26 @@ export class Game {
     const victim = players.find((p) => p.id === m.victim);
     this.hud.addKill({
       ...m,
-      killerTeam: killer ? killer.team : null,
-      victimTeam: victim ? victim.team : null,
+      killerTeam: killer ? killer.team : m.killerTeam,
+      victimTeam: victim ? victim.team : m.victimTeam,
     });
     if (m.killer === this.localId) this.audio.kill();
   }
 
   onZone(m) {
     this.world.setZoneOwner(m.id, m.owner);
-    const teamName = m.owner ? TEAMS[m.owner].name : 'Tarafsız';
-    this.hud.addFeed(`${m.name} — ${teamName} kontrolünde.`, m.owner || '');
+    this.hud.addFeed(m.owner ? `${m.name} — ${TEAMS[m.owner].name} kontrolünde.` : `${m.name} — tarafsız.`, m.owner || '');
     const mine = m.owner === this.localTeam();
     this.audio.capture(mine);
-    if (mine) this.hud.showToast(`${m.name} ele geçirildi!`);
+    if (m.hq) {
+      this.hud.showToast(mine ? `DÜŞMAN ÜSSÜ ELE GEÇİRİLDİ! +${MATCH.hqCaptureScore}` : 'KOMUTA ÜSSÜ KAYBEDİLDİ!', !mine);
+    } else if (mine) {
+      this.hud.showToast(`${m.name} ele geçirildi!`);
+    }
+  }
+
+  onCapBonus(m) {
+    this.hud.addFeed(`+${m.points} BÖLGE PUANI · ${m.name}`, 'good');
   }
 
   onNotice(m) {
@@ -754,7 +767,15 @@ export class Game {
   }
 
   onDisconnected() {
-    if (!this.joined || this.leaving) return;
+    if (this.leaving) return;
+    if (!this.joined) {
+      if (this.pendingJoin) {
+        this.pendingJoin = null;
+        this.input.unlock();
+        this.hud.showMenuError('Sunucu bağlantısı kesildi. Tekrar bağlanmayı dene.');
+      }
+      return;
+    }
     this.joined = false;
     this.localId = null;
     this.alive = false;
@@ -777,6 +798,7 @@ export class Game {
 
   leaveMatch() {
     this.leaving = true;
+    this.pendingJoin = null;
     this.joined = false;
     this.localId = null;
     this.alive = false;
@@ -1531,6 +1553,7 @@ export class Game {
         swim: this.swimming,
         veh: null,
         bot: false,
+        protect: this.you ? !!this.you.protect : false,
         attackPulse: this.attackPulse,
       } : null;
       this.attackPulse = 0;

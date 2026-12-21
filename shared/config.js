@@ -15,14 +15,16 @@ export const NET = {
 };
 
 export const MATCH = {
-  duration: 15 * 60,
+  duration: 60 * 60,
   respawnTime: 5,
   restartDelay: 20,
   killScore: 5,
   captureScore: 25,
+  capturePlayerScore: 10,
+  hqCaptureScore: 200,
   holdScorePerSecond: 1,
   hqCaptureMinZones: 3,
-  scoreLimit: 1200,
+  scoreLimit: 20000,
 };
 
 export const PLAYER = {

@@ -616,6 +616,19 @@ export class HUD {
   showMenu() {
     this.menuVisible = true;
     this.tacticalMapOpen = false;
+    if (this.chatOpen) {
+      this.chatOpen = false;
+      this.el.chatBox.classList.add('hidden');
+      this.cb.onChatClosed?.();
+    }
+    if (this.scoreboardOpen) {
+      this.scoreboardOpen = false;
+      this.el.scoreboard.classList.add('hidden');
+    }
+    if (this.settingsOpen) {
+      this.settingsOpen = false;
+      this.el.settingsModal?.classList.add('hidden');
+    }
     this.el.menu.classList.remove('hidden');
     this.el.hud.classList.add('hidden');
     this.el.respawn.classList.add('hidden');
@@ -841,7 +854,7 @@ export class HUD {
     }
 
     // Bölge paneli
-    this.updateCapture(state.localPos, team);
+    this.updateCapture(state.localPos, team, !!y.inVeh);
 
     // Crosshair
     const spread = state.spread || 7;
@@ -924,7 +937,7 @@ export class HUD {
     }
   }
 
-  updateCapture(localPos, team) {
+  updateCapture(localPos, team, inVehicle = false) {
     if (!localPos) {
       this.el.capture.classList.add('hidden');
       return;
@@ -942,7 +955,9 @@ export class HUD {
     this.el.capFill.style.width = `${clamp(progress, 0, 100)}%`;
     const capColor = zone.capturingTeam ? TEAMS[zone.capturingTeam].css : TEAMS[team].css;
     this.el.capFill.style.background = capColor;
-    if (zone.contested) {
+    if (inVehicle && zone.owner !== team) {
+      this.el.capNote.textContent = 'BÖLGE İÇİN ARAÇTAN İN';
+    } else if (zone.contested) {
       this.el.capNote.textContent = 'BÖLGE İÇİN ÇATIŞMA (İLERLEME DURDU)';
     } else if (zone.owner === team) {
       this.el.capNote.textContent = 'BÖLGE KONTROLÜNÜZDE';
@@ -1416,9 +1431,9 @@ export class HUD {
       score: 'Skor hedefine ulaşıldı',
     };
     this.el.resultReason.textContent = reasons[msg.reason] || 'Maç tamamlandı';
-    const rows = ['<div class="rs-row"><span>OYUNCU</span><span>SKOR</span><span>K</span><span>Ö</span></div>'];
+    const rows = ['<div class="rs-row"><span>OYUNCU</span><span>SKOR</span><span>K</span><span>Ö</span><span>B</span></div>'];
     for (const s of msg.stats || []) {
-      rows.push(`<div class="rs-row"><span class="${s.team === 'red' ? 'r' : 'b'}">${s.name}</span><span>${s.score}</span><span>${s.kills}</span><span>${s.deaths}</span></div>`);
+      rows.push(`<div class="rs-row"><span class="${s.team === 'red' ? 'r' : 'b'}">${s.name}</span><span>${s.score}</span><span>${s.kills}</span><span>${s.deaths}</span><span>${s.captures || 0}</span></div>`);
     }
     this.el.resultStats.innerHTML = rows.join('');
     this.el.resetTimer.textContent = Math.ceil(msg.resetIn || 0);
@@ -1441,7 +1456,7 @@ export class HUD {
 
   addKill(msg) {
     const item = document.createElement('div');
-    const team = msg.killerTeam || (msg.killer === this.localId ? 'red' : '');
+    const team = msg.killerTeam || (msg.killer === this.localId ? this.localTeam : '');
     item.className = `kill-item ${team}`;
     const kName = msg.killerName || 'Ada';
     const vName = msg.victimName || 'Asker';
@@ -1475,11 +1490,12 @@ export class HUD {
     setTimeout(() => item.remove(), 11000);
   }
 
-  showHitmark(head = false, kill = false) {
-    this.el.hitmarker.classList.remove('show', 'head', 'kill');
+  showHitmark(head = false, kill = false, blocked = false) {
+    this.el.hitmarker.classList.remove('show', 'head', 'kill', 'blocked');
     void this.el.hitmarker.offsetWidth;
     if (head) this.el.hitmarker.classList.add('head');
     if (kill) this.el.hitmarker.classList.add('kill');
+    if (blocked) this.el.hitmarker.classList.add('blocked');
     this.el.hitmarker.classList.add('show');
     this.hitTimer = kill ? 0.35 : 0.16;
   }
@@ -1516,7 +1532,7 @@ export class HUD {
         .sort((a, b) => b.score - a.score || b.kills - a.kills);
       const rows = [`<div class="sb-team-title"><span>${TEAMS[team].name.toUpperCase()}</span><span>${list.length} OYUNCU</span></div>`];
       for (const p of list) {
-        rows.push(`<div class="sb-row ${p.id === this.localId ? 'me' : ''}"><span class="nm"><i></i>${p.name}${p.bot ? '<em>BOT</em>' : ''}</span><span>${p.score}</span><span>${p.kills}</span><span>${p.deaths}</span></div>`);
+        rows.push(`<div class="sb-row ${p.id === this.localId ? 'me' : ''}"><span class="nm"><i></i>${p.name}${p.bot ? '<em>BOT</em>' : ''}</span><span>${p.score}</span><span>${p.kills}</span><span>${p.deaths}</span><span>${p.captures || 0}</span></div>`);
       }
       return rows.join('');
     };

@@ -402,13 +402,32 @@ export class VehicleSystem {
     const vehRadius = m.type === 'scooter' ? 0.92 : 1.45;
     const col = resolveObstacleCollisions(nx, nz, vehRadius);
     if (col.hit) {
+      // İtme vektörü temas normalini verir. Hızın yüzeye içeri giren bileşeni
+      // (into) 1'e yakınsa dik çarpma, 0'a yakınsa teğetsel sıyırma vardır.
+      // Eskiden her temas fren/bekleme sayılıyordu; yanından geçilen nesneler
+      // aracı neredeyse durduruyordu. Artık sadece dik çarpmalar sekiyor,
+      // sıyırmalar temas açısıyla orantılı hafif bir sürtünmeyle geçiliyor.
+      let pnx = col.x - nx;
+      let pnz = col.z - nz;
+      const pushLen = Math.hypot(pnx, pnz);
+      let into = 1;
+      if (pushLen > 1e-5) {
+        pnx /= pushLen;
+        pnz /= pushLen;
+        const dir = speed >= 0 ? 1 : -1;
+        into = clamp(-(Math.sin(yaw) * pnx + Math.cos(yaw) * pnz) * dir, 0, 1);
+      }
       nx = col.x;
       nz = col.z;
-      if (Math.abs(speed) > 4) {
-        speed *= -0.18;
-        this.audio.noiseBurst(0.12, 0.12, 'lowpass', 600, 0.8);
+      if (into > 0.8) {
+        if (Math.abs(speed) > 4) {
+          speed *= -0.18;
+          this.audio.noiseBurst(0.12, 0.12, 'lowpass', 600, 0.8);
+        } else {
+          speed *= 0.4;
+        }
       } else {
-        speed *= 0.4;
+        speed *= Math.exp(-into * 2.5 * dt);
       }
     }
 

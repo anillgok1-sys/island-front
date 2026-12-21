@@ -117,14 +117,29 @@ function aggregateStatus() {
 }
 
 function safeJoin(base, requestPath) {
-  const clean = decodeURIComponent(requestPath.split('?')[0]);
-  const resolved = path.resolve(base, '.' + path.posix.normalize(clean));
-  if (!resolved.startsWith(base)) return null;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(String(requestPath || '').split('?')[0]);
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\0')) return null;
+  const normalized = path.posix.normalize(decoded.replace(/\\/g, '/'));
+  const resolved = path.resolve(base, '.' + normalized);
+  const rel = path.relative(base, resolved);
+  if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return null;
   return resolved;
 }
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://localhost');
+  let url;
+  try {
+    url = new URL(req.url, 'http://localhost');
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Geçersiz istek');
+    return;
+  }
 
   if (url.pathname === '/api/status' || url.pathname === '/healthz') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -182,10 +197,15 @@ const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16384 });
 const ipConnections = new Map();
 const MAX_CONNS_PER_IP = 12;
 
+const TRUST_PROXY = /^(1|true|yes)$/i.test(process.env.TRUST_PROXY || '');
+
 function getClientIp(req) {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.length > 0) {
-    return fwd.split(',')[0].trim();
+  if (TRUST_PROXY) {
+    const fwd = req.headers['x-forwarded-for'];
+    if (typeof fwd === 'string' && fwd.length > 0) {
+      const first = fwd.split(',')[0].trim();
+      if (first) return first;
+    }
   }
   return req.socket?.remoteAddress || 'unknown';
 }

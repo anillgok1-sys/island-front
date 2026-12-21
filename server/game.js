@@ -68,6 +68,7 @@ export class Game {
       counts: { red: 0, blue: 0 },
       enemyNear: { red: false, blue: false },
       lastNotice: 0,
+      contribution: {},
     }));
     this.scores = { red: 0, blue: 0 };
     this.match = this.freshMatch();
@@ -579,7 +580,7 @@ export class Game {
   }
 
   onRespawn(p, msg) {
-    if (p.alive) return;
+    if (p.alive || this.match.over) return;
     const prefZone = typeof msg.zone === 'string' ? msg.zone : (typeof msg.zoneId === 'string' ? msg.zoneId : null);
     this.respawnPlayer(p, msg.weapon, prefZone);
   }
@@ -871,8 +872,10 @@ export class Game {
         t: 'kill',
         killer: killer ? killer.id : null,
         killerName: killer ? killer.name : 'Ada',
+        killerTeam: killer ? killer.team : null,
         victim: victim.id,
         victimName: victim.name,
+        victimTeam: victim.team,
         weapon: weapon ? weapon.id : 'pistol',
         headshot: !!headshot,
         scores: { ...this.scores },
@@ -901,6 +904,7 @@ export class Game {
     if (!p.alive || p.inVehicle) return;
     const v = this.vehicle(msg.vid);
     if (!v) return;
+    if (v.personal && v.ownerId !== p.id) return;
     if (v.driver === p.id || v.passenger === p.id || v.passenger2 === p.id) return;
     const maxDist = VEHICLES[v.type].enterRadius + 3.5;
     if (dist2d(p.x, p.z, v.x, v.z) > maxDist) return;
@@ -1022,6 +1026,7 @@ export class Game {
     p.x = spot.x;
     p.y = spot.y;
     p.z = spot.z;
+    p.swim = heightAt(p.x, p.z) < WORLD.waterLevel - 0.9 && p.y < WORLD.waterLevel + 0.6;
     p.vx = 0;
     p.vy = 0;
     p.vz = 0;
@@ -1171,7 +1176,9 @@ export class Game {
 
       if (attacker && zs.owner === attacker) {
         if (zs.progress > 0) {
+          const before = zs.progress;
           zs.progress = Math.max(0, zs.progress - 18 * dt);
+          this.scaleZoneContribution(zs, before);
           if (zs.progress === 0) zs.capturingTeam = null;
         }
         continue;
@@ -1180,6 +1187,12 @@ export class Game {
       if (attacker && zs.owner !== attacker) {
         const isEnemyHq = def.type === 'hq' && def.team !== attacker;
         if (isEnemyHq && this.ownedNonHq(attacker) < MATCH.hqCaptureMinZones) {
+          if (zs.progress > 0) {
+            const before = zs.progress;
+            zs.progress = Math.max(0, zs.progress - 9 * dt);
+            this.scaleZoneContribution(zs, before);
+            if (zs.progress === 0) zs.capturingTeam = null;
+          }
           if (now - zs.lastNotice > 6000) {
             zs.lastNotice = now;
             for (const p of this.players.values()) {
@@ -1194,41 +1207,72 @@ export class Game {
           }
           continue;
         }
-        const rate = isEnemyHq ? 11 : 16;
+        // Düşman sahipli bölge, tarafsızdan yavaş geri alınır; savunma avantajı.
+        const rate = isEnemyHq ? 11 : zs.owner ? 12 : 16;
         const step = rate * Math.min(3, count) * dt;
         if (zs.capturingTeam && zs.capturingTeam !== attacker && zs.progress > 0) {
+          const before = zs.progress;
           zs.progress = Math.max(0, zs.progress - step);
+          this.scaleZoneContribution(zs, before);
           if (zs.progress === 0) zs.capturingTeam = attacker;
           continue;
         }
         zs.capturingTeam = attacker;
+        const before = zs.progress;
         zs.progress = Math.min(100, zs.progress + step);
+        const gain = zs.progress - before;
+        if (gain > 0) {
+          for (const p of this.players.values()) {
+            if (p.team !== attacker || !p.alive || p.inVehicle) continue;
+            if (dist2d(p.x, p.z, def.x, def.z) >= def.captureRadius) continue;
+            zs.contribution[p.id] = Math.min(100, (zs.contribution[p.id] || 0) + gain);
+          }
+        }
         if (zs.progress >= 100) {
           zs.owner = attacker;
           zs.progress = 0;
           zs.capturingTeam = null;
-          this.scores[attacker] += MATCH.captureScore;
-          for (const p of this.players.values()) {
-            if (p.team === attacker && p.alive && dist2d(p.x, p.z, def.x, def.z) < def.captureRadius + 4) {
-              p.captures++;
+          // Komuta üssü maçı bitirmez; büyük bonus verir ve el değiştirir.
+          this.scores[attacker] += isEnemyHq ? MATCH.hqCaptureScore : MATCH.captureScore;
+          // Puan, bölge ilerlemesine katkı oranına göre verilir; ölüm katkıyı silmez.
+          for (const [id, amount] of Object.entries(zs.contribution)) {
+            const p = this.players.get(id);
+            if (!p || p.team !== attacker) continue;
+            const points = Math.round(MATCH.capturePlayerScore * Math.min(1, amount / 100));
+            if (points <= 0) continue;
+            p.score += points;
+            if (amount >= 20) p.captures++;
+            if (p.ws) {
+              this.sendTo(p, { t: 'capBonus', zone: zs.id, name: def.name, points });
             }
           }
+          zs.contribution = {};
           this.broadcast({
             t: 'zone',
             id: zs.id,
             owner: attacker,
             name: def.name,
             by: attacker,
+            hq: isEnemyHq,
             scores: { ...this.scores },
           });
-          if (isEnemyHq) {
-            this.endMatch(attacker, 'hq');
-          }
         }
       } else if (!attacker) {
+        const before = zs.progress;
         zs.progress = Math.max(0, zs.progress - 9 * dt);
+        this.scaleZoneContribution(zs, before);
         if (zs.progress === 0) zs.capturingTeam = null;
       }
+    }
+  }
+
+  scaleZoneContribution(zs, before) {
+    if (before <= 0) return;
+    const ratio = Math.max(0, zs.progress) / before;
+    for (const id of Object.keys(zs.contribution)) {
+      const amount = zs.contribution[id] * ratio;
+      if (amount < 1) delete zs.contribution[id];
+      else zs.contribution[id] = amount;
     }
   }
 
@@ -1256,7 +1300,7 @@ export class Game {
     const stats = [...this.players.values()]
       .sort((a, b) => b.score - a.score || b.kills - a.kills)
       .slice(0, 6)
-      .map((p) => ({ name: p.name, team: p.team, kills: p.kills, deaths: p.deaths, score: p.score }));
+      .map((p) => ({ name: p.name, team: p.team, kills: p.kills, deaths: p.deaths, captures: p.captures, score: p.score }));
     this.broadcast({
       t: 'matchEnd',
       winner,
@@ -1281,6 +1325,7 @@ export class Game {
       zs.counts = { red: 0, blue: 0 };
       zs.enemyNear = { red: false, blue: false };
       zs.lastNotice = 0;
+      zs.contribution = {};
     }
     for (const v of this.vehicles) {
       v.driver = null;
@@ -1451,6 +1496,7 @@ export class Game {
       kills: p.kills,
       deaths: p.deaths,
       score: p.score,
+      captures: p.captures || 0,
       protect: p.spawnProtectUntil > Date.now(),
     };
   }

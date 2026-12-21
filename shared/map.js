@@ -756,37 +756,39 @@ export function createVehicleSpawns() {
       const z = zone.z + Math.sin(a) * r;
       const h = heightAt(x, z);
       if (h < 1.2) continue;
+      const ry = rand() * Math.PI * 2;
       vehicles.push({
         id: 'v' + id++,
         type: 'scooter',
         x,
         y: h + 0.15,
         z,
-        ry: rand() * Math.PI * 2,
+        ry,
         rx: 0,
         rz: 0,
         speed: 0,
         driver: null,
         passenger: null,
-        home: { x, y: h + 0.15, z, ry: 0 },
+        home: { x, y: h + 0.15, z, ry },
       });
     }
   }
   for (let i = 0; i < 8; i++) {
     const p = randomIslandSpawn(rand);
+    const ry = rand() * Math.PI * 2;
     vehicles.push({
       id: 'v' + id++,
       type: 'scooter',
       x: p.x,
       y: p.y,
       z: p.z,
-      ry: rand() * Math.PI * 2,
+      ry,
       rx: 0,
       rz: 0,
       speed: 0,
       driver: null,
       passenger: null,
-      home: { x: p.x, y: p.y, z: p.z, ry: 0 },
+      home: { x: p.x, y: p.y, z: p.z, ry },
     });
   }
 

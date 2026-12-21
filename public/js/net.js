@@ -37,6 +37,7 @@ export class Net {
         if (!settled) {
           settled = true;
           reject(new Error('Sunucu yanıt vermedi.'));
+          try { this.ws?.close(); } catch { /* soket zaten kapanmış olabilir */ }
         }
       }, 8000);
 
