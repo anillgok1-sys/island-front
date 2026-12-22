@@ -41,7 +41,12 @@ client.on('death', (ev) => {
 const autopilot = new Autopilot({ style, useVehicles, chatAt, label: name });
 
 console.log(`[play] ${name} (${team}, ${weapon}) bağlanıyor: ${url}`);
-await client.connect();
+try {
+  await client.connect();
+} catch (err) {
+  console.error(`[play] Bağlantı hatası: ${err && err.message ? err.message : err}`);
+  process.exit(1);
+}
 client.start(autopilot);
 
 const heartbeat = setInterval(() => {

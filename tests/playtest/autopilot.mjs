@@ -55,7 +55,8 @@ export class Autopilot {
     if (this.chatAt && !this.chatted && now - c.startedAt > this.chatAt) {
       this.chatted = true;
       c.chat(`Canlı test: ${this.label} sahada.`, 'all');
-      c.chat(`Takım kanalı testi: ${this.label} hazır.`, 'team');
+      // Sunucu oyuncu başına 800 ms sohbet bekleme süresi uygular; ikinci mesajı kaydır.
+      setTimeout(() => c.chat(`Takım kanalı testi: ${this.label} hazır.`, 'team'), 950);
     }
     if (c.inVehicle) {
       this.drive(c, now);

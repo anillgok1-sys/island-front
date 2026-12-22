@@ -37,24 +37,69 @@ const MIME = {
 
 const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg']);
 const staticCache = new Map();
+// Disk istatistiği (mtime/size) yol başına en fazla 500 ms'de bir yenilenir.
+const STAT_CHECK_TTL_MS = 500;
+
+const PERMISSIONS_POLICY = 'geolocation=(), microphone=(), camera=(), payment=(), usb=()';
+// public/index.html satır içi script/style içermez; harici modüller ve ws bağlantısı serbesttir.
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self' ws: wss:",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'self'",
+].join('; ');
 
 function loadStaticFile(filePath) {
   let cached = staticCache.get(filePath);
+  const now = Date.now();
+  if (cached && now - cached.checkedAt < STAT_CHECK_TTL_MS) return cached;
   try {
     const stat = fs.statSync(filePath);
-    if (!stat.isFile()) return null;
-    if (cached && cached.mtimeMs === stat.mtimeMs) return cached;
+    if (!stat.isFile()) {
+      staticCache.delete(filePath);
+      return null;
+    }
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      cached.checkedAt = now;
+      return cached;
+    }
     const raw = fs.readFileSync(filePath);
     const ext = path.extname(filePath).toLowerCase();
     const type = MIME[ext] || 'application/octet-stream';
     const gzip = COMPRESSIBLE.has(ext) ? zlib.gzipSync(raw, { level: 6 }) : null;
     const etag = '"' + crypto.createHash('md5').update(raw).digest('hex').slice(0, 16) + '"';
-    cached = { raw, gzip, type, etag, mtimeMs: stat.mtimeMs };
+    cached = { raw, gzip, type, etag, mtimeMs: stat.mtimeMs, size: stat.size, checkedAt: now };
     staticCache.set(filePath, cached);
     return cached;
   } catch {
+    staticCache.delete(filePath);
     return null;
   }
+}
+
+// Accept-Encoding q değerlerini dikkate alır: gzip;q=0 gzip kabul edilmez.
+function acceptsGzip(header) {
+  if (!header) return false;
+  let gzipQ = null;
+  for (const part of String(header).split(',')) {
+    const segments = part.trim().toLowerCase().split(';');
+    const coding = (segments[0] || '').trim();
+    if (coding !== 'gzip' && coding !== 'x-gzip') continue;
+    let q = 1;
+    for (const seg of segments.slice(1)) {
+      const m = seg.trim().match(/^q\s*=\s*([0-9]*\.?[0-9]+)$/);
+      if (m) q = parseFloat(m[1]);
+    }
+    if (Number.isFinite(q) && (gzipQ === null || q > gzipQ)) gzipQ = q;
+  }
+  return gzipQ !== null && gzipQ > 0;
 }
 
 // --- Çoklu Oda (Auto-Sharding) Yöneticisi ---------------------------------
@@ -81,7 +126,7 @@ function pickRoom(requestedRoomId = null) {
 }
 
 // Boşalan ek odaları (ADA-02+) temizle, ADA-01 daima açık kalsın
-setInterval(() => {
+const roomCleanupTimer = setInterval(() => {
   for (let i = rooms.length - 1; i >= 1; i--) {
     const r = rooms[i];
     if (r.clients.size === 0 && r.humanCount() === 0) {
@@ -93,20 +138,21 @@ setInterval(() => {
 }, 45000);
 
 function aggregateStatus() {
-  const primary = rooms[0].status();
+  let primary = null;
   let totalOnline = 0;
   let totalBots = 0;
   let totalPlayers = 0;
   let redTotal = 0;
   let blueTotal = 0;
-  for (const r of rooms) {
-    const st = r.status();
+  for (let i = 0; i < rooms.length; i++) {
+    const st = i === 0 ? (primary = rooms[0].status()) : rooms[i].status();
     totalOnline += st.online;
     totalBots += st.bots;
     totalPlayers += st.total;
     redTotal += st.teams.red;
     blueTotal += st.teams.blue;
   }
+  if (!primary) primary = rooms[0].status();
   return {
     ...primary,
     online: totalOnline,
@@ -149,40 +195,78 @@ function safeJoin(base, requestPath) {
 // ve 20 Hz oyun döngüsünü boğamaz. İlk yükleme onlarca doku isteği yaptığı
 // için pencere cömerttir (saniyede 240 istek, 400 patlama).
 const httpWindow = new Map();
-function httpAllowed(ip) {
+const httpHealthWindow = new Map();
+function httpAllowed(ip, limit = 240, store = httpWindow) {
   const now = Date.now();
-  let rec = httpWindow.get(ip);
+  let rec = store.get(ip);
   if (!rec || now - rec.start > 1000) {
     rec = { start: now, count: 0 };
-    httpWindow.set(ip, rec);
+    store.set(ip, rec);
   }
-  return ++rec.count <= 240;
+  return ++rec.count <= limit;
 }
-setInterval(() => {
+const httpWindowTimer = setInterval(() => {
   const now = Date.now();
-  for (const [ip, rec] of httpWindow) {
-    if (now - rec.start > 5000) httpWindow.delete(ip);
+  for (const store of [httpWindow, httpHealthWindow]) {
+    for (const [ip, rec] of store) {
+      if (now - rec.start > 5000) store.delete(ip);
+    }
   }
 }, 30000).unref();
 
+function jsonHeaders(extra = {}) {
+  return {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Permissions-Policy': PERMISSIONS_POLICY,
+    ...extra,
+  };
+}
+
+function isHttpsRequest(req) {
+  const proto = req.headers['x-forwarded-proto'];
+  return typeof proto === 'string' && proto.split(',')[0].trim().toLowerCase() === 'https';
+}
+
 const server = http.createServer((req, res) => {
-  const httpIp = rawClientIp(req);
-  if (!httpAllowed(httpIp)) {
-    res.writeHead(429, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '1' });
-    res.end('Çok fazla istek');
-    return;
-  }
+  const httpIp = getClientIp(req);
   let url;
   try {
     url = new URL(req.url, 'http://localhost');
   } catch {
-    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.writeHead(400, jsonHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }));
     res.end('Geçersiz istek');
     return;
   }
 
-  if (url.pathname === '/api/status' || url.pathname === '/healthz') {
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  // Sağlık ucu normal istemci kotasından önce ve ayrı (yüksek) sel sınırıyla yanıtlanır.
+  if (url.pathname === '/healthz') {
+    if (!httpAllowed(httpIp, 300, httpHealthWindow)) {
+      res.writeHead(429, jsonHeaders({
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Retry-After': '1',
+        'Vary': 'Accept-Encoding',
+      }));
+      res.end('Çok fazla istek');
+      return;
+    }
+    res.writeHead(200, jsonHeaders({ 'Vary': 'Accept-Encoding' }));
+    res.end(JSON.stringify(aggregateStatus()));
+    return;
+  }
+
+  if (!httpAllowed(httpIp)) {
+    res.writeHead(429, jsonHeaders({
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Retry-After': '1',
+      'Vary': 'Accept-Encoding',
+    }));
+    res.end('Çok fazla istek');
+    return;
+  }
+
+  if (url.pathname === '/api/status') {
+    res.writeHead(200, jsonHeaders({ 'Vary': 'Accept-Encoding' }));
     res.end(JSON.stringify(aggregateStatus()));
     return;
   }
@@ -194,33 +278,44 @@ const server = http.createServer((req, res) => {
     filePath = safeJoin(PUBLIC, url.pathname === '/' ? '/index.html' : url.pathname);
   }
   if (!filePath) {
-    res.writeHead(403);
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Permissions-Policy': PERMISSIONS_POLICY });
     res.end('Yasak');
     return;
   }
 
   const asset = loadStaticFile(filePath);
   if (!asset) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Permissions-Policy': PERMISSIONS_POLICY });
     res.end('Bulunamadı');
     return;
   }
 
   if (req.headers['if-none-match'] === asset.etag) {
-    res.writeHead(304);
+    res.writeHead(304, {
+      ETag: asset.etag,
+      'Cache-Control': 'public, max-age=30, must-revalidate',
+      'Vary': 'Accept-Encoding',
+      'Permissions-Policy': PERMISSIONS_POLICY,
+    });
     res.end();
     return;
   }
 
-  const acceptGzip = asset.gzip && /\bgzip\b/i.test(req.headers['accept-encoding'] || '');
+  const acceptGzip = !!asset.gzip && acceptsGzip(req.headers['accept-encoding']);
   const headers = {
     'Content-Type': asset.type,
     'Cache-Control': 'public, max-age=30, must-revalidate',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'SAMEORIGIN',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Permissions-Policy': PERMISSIONS_POLICY,
+    'Content-Security-Policy': CSP,
+    'Vary': 'Accept-Encoding',
     ETag: asset.etag,
   };
+  if (isHttpsRequest(req)) {
+    headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+  }
   if (acceptGzip) {
     headers['Content-Encoding'] = 'gzip';
     headers['Content-Length'] = asset.gzip.length;
@@ -238,6 +333,30 @@ const ipConnections = new Map();
 const MAX_CONNS_PER_IP = 12;
 
 const TRUST_PROXY = /^(1|true|yes)$/i.test(process.env.TRUST_PROXY || '');
+// WebSocket Origin doğrulaması (CSWSH): aynı köken, ALLOWED_ORIGINS listesi veya
+// Origin başlığı olmayan (tarayıcı dışı) istemciler kabul edilir.
+const ALLOWED_ORIGINS = new Set(
+  (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase().replace(/\/+$/, ''))
+    .filter(Boolean),
+);
+function isAllowedOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const lower = String(origin).toLowerCase().replace(/\/+$/, '');
+  if (ALLOWED_ORIGINS.has(lower)) return true;
+  const host = req.headers.host;
+  if (typeof host === 'string') {
+    try {
+      const u = new URL(lower);
+      if (u.host.toLowerCase() === host.toLowerCase()) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 
 function isLoopbackIp(ip) {
   return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
@@ -254,6 +373,27 @@ function normalizeIp(ip) {
   }
   if (s.includes(':')) return s.split('%')[0].toLowerCase();
   return null;
+}
+
+// XFF'ye yalnızca ham soket adresi güvenilir bir ara katmansa (loopback/özel ağ) güvenilir.
+function isTrustedProxyPeer(ip) {
+  const s = normalizeIp(ip);
+  if (!s) return false;
+  if (s === '::1') return true;
+  if (IPV4_RE.test(s)) {
+    const [a, b] = s.split('.').map(Number);
+    if (a === 127 || a === 10) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    return false;
+  }
+  if (s.includes(':')) {
+    if (s.startsWith('::')) return false;
+    const first = parseInt(s.split(':')[0], 16);
+    if (!Number.isFinite(first)) return false;
+    return (first & 0xfe00) === 0xfc00; // fc00::/7
+  }
+  return false;
 }
 function ipBucket(ip) {
   if (ip.includes(':') && !ip.includes('.')) {
@@ -272,7 +412,7 @@ function rawClientIp(req) {
 }
 function getClientIp(req) {
   const remote = rawClientIp(req);
-  if (TRUST_PROXY) {
+  if (TRUST_PROXY && isTrustedProxyPeer(remote)) {
     const fwd = req.headers['x-forwarded-for'];
     if (typeof fwd === 'string' && fwd.length > 0) {
       // Güvenilir proxy zinciri sağdan okunur: uç istemcinin uydurabildiği
@@ -285,6 +425,14 @@ function getClientIp(req) {
 }
 
 wss.on('connection', (ws, req) => {
+  if (!isAllowedOrigin(req)) {
+    try {
+      ws.close(1008, 'Origin izin verilmiyor.');
+    } catch {
+      // yoksay
+    }
+    return;
+  }
   const ip = getClientIp(req);
   const normalized = normalizeIp(ip) || 'unknown';
   // TRUST_PROXY açıkken loopback muafiyeti uygulanmaz: proxy arkasında tüm
@@ -320,7 +468,7 @@ wss.on('connection', (ws, req) => {
   room.addClient(ws);
 });
 
-setInterval(() => {
+const pingTimer = setInterval(() => {
   for (const ws of wss.clients) {
     if (ws.isAlive === false) {
       ws.terminate();
@@ -335,8 +483,55 @@ setInterval(() => {
   }
 }, 30000);
 
+let shuttingDown = false;
+function shutdown(code = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  clearInterval(roomCleanupTimer);
+  clearInterval(httpWindowTimer);
+  clearInterval(pingTimer);
+  for (const r of rooms) {
+    try {
+      r.destroy();
+    } catch {
+      // yoksay
+    }
+  }
+  try {
+    wss.close();
+  } catch {
+    // yoksay
+  }
+  const force = setTimeout(() => process.exit(code), 1500);
+  force.unref?.();
+  try {
+    server.close(() => {
+      clearTimeout(force);
+      process.exit(code);
+    });
+    if (!server.listening) {
+      clearTimeout(force);
+      process.exit(code);
+    }
+  } catch {
+    clearTimeout(force);
+    process.exit(code);
+  }
+}
+
+server.on('error', (err) => {
+  const code = err?.code || '';
+  if (code === 'EADDRINUSE') {
+    console.error(`[server] Port ${PORT} zaten kullanımda (EADDRINUSE). Başka bir sunucu süreci çalışıyor olabilir.`);
+  } else {
+    console.error(`[server] HTTP sunucu hatası${code ? ` (${code})` : ''}:`, err?.message || err);
+  }
+  shutdown(1);
+});
+
 process.on('uncaughtException', (err) => {
-  console.error('[server] Beklenmeyen hata yakalandı (sunucu çalışmaya devam ediyor):', err?.message || err);
+  console.error('[server] Beklenmeyen hata yakalandı, sunucu kapatılıyor:', err?.stack || err?.message || err);
+  shutdown(1);
 });
 
 process.on('unhandledRejection', (reason) => {
@@ -366,7 +561,9 @@ server.listen(PORT, '0.0.0.0', () => {
 
 process.on('SIGINT', () => {
   console.log('\nSunucu kapatılıyor...');
-  wss.close();
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 1500);
+  shutdown(0);
+});
+process.on('SIGTERM', () => {
+  console.log('\nSunucu kapatılıyor (SIGTERM)...');
+  shutdown(0);
 });

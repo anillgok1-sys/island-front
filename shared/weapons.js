@@ -164,6 +164,9 @@ export const WEAPONS = {
   },
 };
 
+// Bıçak elde hareket hızı çarpanı (oyuncu istemcisi ve sunucu aynı değeri kullanır).
+export const KNIFE_SPEED_MULT = 1.12;
+
 export const WEAPON_ORDER = ['pistol', 'shotgun', 'sniper', 'lmg'];
 export const PRIMARY_WEAPONS = WEAPON_ORDER;
 

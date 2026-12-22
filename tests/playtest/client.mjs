@@ -313,12 +313,27 @@ export class PlaytestClient {
         this.record('error', { text: msg.text });
         break;
       }
+      case 'left': {
+        if (msg.id) this.players.delete(msg.id);
+        break;
+      }
+      case 'joined': {
+        if (msg.player && msg.player.id) this.players.set(msg.player.id, msg.player);
+        break;
+      }
       default:
         break;
     }
   }
 
   syncPlayers(list) {
+    // Snapshot artık oyundaki tüm oyuncuları içerir; ayrılanları haritadan sil.
+    if (Array.isArray(list)) {
+      const alive = new Set(list.map((p) => p.id));
+      for (const id of [...this.players.keys()]) {
+        if (!alive.has(id)) this.players.delete(id);
+      }
+    }
     for (const p of list || []) {
       this.players.set(p.id, p);
       if (p.id === this.id && p.alive) {

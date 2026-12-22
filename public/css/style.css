@@ -2181,3 +2181,99 @@ body.q-lowest .server-card {
   .respawn-body { grid-template-columns: 1fr; }
   .rm-canvas-wrap { margin: 0 auto; }
 }
+
+/* Yeniden bağlanma bildirimi */
+.reconnect-banner {
+  position: fixed;
+  top: 54px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  padding: 8px 18px;
+  border-radius: 8px;
+  background: rgba(20, 28, 36, 0.9);
+  border: 1px solid rgba(255, 190, 90, 0.65);
+  color: #ffd58a;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  pointer-events: none;
+}
+.reconnect-banner.hidden { display: none; }
+
+/* Dokunmatik kontroller (yalnızca touch-mode gövde sınıfında görünür) */
+.touch-controls { display: none; }
+body.touch-mode .touch-controls {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  touch-action: none;
+}
+.touch-look {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 55%;
+  height: 100%;
+  pointer-events: auto;
+  touch-action: none;
+}
+.touch-joystick {
+  position: absolute;
+  left: 22px;
+  bottom: 26px;
+  width: 128px;
+  height: 128px;
+  border-radius: 50%;
+  background: rgba(12, 18, 24, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  pointer-events: auto;
+  touch-action: none;
+}
+.touch-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 54px;
+  height: 54px;
+  margin: -27px 0 0 -27px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  pointer-events: none;
+}
+.touch-buttons {
+  position: absolute;
+  right: 16px;
+  bottom: 22px;
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  gap: 8px;
+  pointer-events: none;
+}
+.touch-btn {
+  pointer-events: auto;
+  touch-action: none;
+  min-width: 58px;
+  min-height: 46px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(12, 18, 24, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  color: #f2f5f7;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.touch-btn:active, .touch-btn.active { background: rgba(80, 150, 220, 0.6); }
+.touch-btn-big {
+  grid-column: span 2;
+  min-height: 62px;
+  font-size: 13px;
+  background: rgba(160, 60, 40, 0.6);
+  border-color: rgba(255, 150, 120, 0.65);
+}
+@media (pointer: coarse) and (max-width: 900px) {
+  .touch-look { width: 62%; }
+}

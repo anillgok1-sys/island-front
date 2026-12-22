@@ -6,6 +6,7 @@ import {
   TREES, PALMS, ROCKS, BUSHES, GRASS, STRUCTURES,
 } from '/shared/map.js';
 import { createTextureLibrary, createEnvironmentMap, createGrassCardTexture, createLeafCardTexture, createWaterTextures } from './textures.js';
+import { markReflective } from './ssr-lite.js';
 
 const SUN_DIR = new THREE.Vector3(0.55, 0.72, 0.42).normalize();
 const SUN_OFFSET = SUN_DIR.clone().multiplyScalar(260);
@@ -411,7 +412,14 @@ export class World {
     this.geoCache = new Map();
     this.leafCards = null;
     this.csm = null;
+    this.csmEnabled = false;
     this.csmMaterials = new WeakSet();
+    this._appliedCascades = undefined;
+    this._sunHasFocus = false;
+    this._sunLastFocus = new THREE.Vector3();
+    this._nearJob = null;
+    this._nearMatrices = null;
+    this._nearColors = null;
 
     const maxAniso = Math.min(16, renderer?.capabilities?.getMaxAnisotropy?.() || 8);
     this.maxAniso = maxAniso;
@@ -441,6 +449,11 @@ export class World {
     this.buildStructures();
     this.buildDock();
     this.buildZoneVisuals();
+    // Metal dokulu opak yüzeyler SSR yansıma maskesine dahil edilir.
+    this.scene.traverse((o) => {
+      if (!o.isMesh || !o.material || o.material.transparent) return;
+      if (o.material.userData && o.material.userData.textureKind === 'metal') markReflective(o);
+    });
   }
 
   material(color, texture = null, extra = {}) {
@@ -450,7 +463,11 @@ export class World {
     const roughness = extra.roughness ?? (set ? 1 : 0.86);
     const metalness = extra.metalness ?? (set ? 1 : 0.04);
     const aoMapIntensity = extra.aoMapIntensity ?? 0.85;
-    const key = `m:${color}:${texture || 'none'}:${roughness}:${metalness}:${extra.emissive || 0}:${extra.emissiveIntensity ?? 0.8}:${flat}:${normalScale}:${aoMapIntensity}`;
+    const side = extra.side ?? THREE.FrontSide;
+    const vertexColors = extra.vertexColors ?? false;
+    const transparent = extra.transparent ?? false;
+    const alphaTest = extra.alphaTest ?? 0;
+    const key = `m:${color}:${texture || 'none'}:${roughness}:${metalness}:${extra.emissive || 0}:${extra.emissiveIntensity ?? 0.8}:${flat}:${normalScale}:${aoMapIntensity}:${side}:${vertexColors}:${transparent}:${alphaTest}`;
     if (this.materialCache.has(key)) return this.materialCache.get(key);
     // Doku nötr-orta tonlu olduğundan yapı rengi hafifçe açılır; asıl ton ve doku detayı korunur.
     const tintedColor = set ? new THREE.Color(color).lerp(new THREE.Color(0xffffff), 0.05) : color;
@@ -460,6 +477,10 @@ export class World {
       metalness,
       flatShading: flat,
       dithering: true,
+      side,
+      vertexColors,
+      transparent,
+      alphaTest,
     };
     if (set) {
       params.map = set.map;
@@ -475,6 +496,7 @@ export class World {
       params.emissiveIntensity = extra.emissiveIntensity ?? 0.8;
     }
     const mat = new THREE.MeshStandardMaterial(params);
+    mat.userData.textureKind = texture || null;
     this.materialCache.set(key, mat);
     return mat;
   }
@@ -489,7 +511,12 @@ export class World {
     const aoMapIntensity = opts.aoMapIntensity ?? 0.85;
     const side = opts.side ?? THREE.FrontSide;
     const vertexColors = opts.vertexColors ?? false;
-    const key = `pbr:${kind}:${color}:${roughness}:${metalness}:${normalScale}:${aoMapIntensity}:${side}:${vertexColors}`;
+    const transparent = opts.transparent ?? false;
+    const alphaTest = opts.alphaTest ?? 0;
+    // uniqueKey: aynı parametrelerle farklı bölge/yüzeylere özel (renkleri
+    // sonradan değişecek) materyal kopyası almak için.
+    const uniqueKey = opts.uniqueKey ?? '';
+    const key = `pbr:${kind}:${color}:${roughness}:${metalness}:${normalScale}:${aoMapIntensity}:${side}:${vertexColors}:${transparent}:${alphaTest}:${uniqueKey}`;
     if (this.materialCache.has(key)) return this.materialCache.get(key);
     const mat = new THREE.MeshStandardMaterial({
       color,
@@ -504,8 +531,11 @@ export class World {
       aoMapIntensity,
       side,
       vertexColors,
+      transparent,
+      alphaTest,
       dithering: true,
     });
+    mat.userData.textureKind = kind;
     this.materialCache.set(key, mat);
     return mat;
   }
@@ -579,12 +609,21 @@ export class World {
       light.shadow.radius = 2.2;
     }
     this.csm = csm;
+    this._appliedCascades = csm.cascades;
     // CSM kendi yönlü ışıklarını sahneler; eski güneş/dolgu çift ışık ve çift
     // gölge üretmemesi için devre dışı bırakılır (IBL + yarım küre ışığı dolguyu korur).
     this.sun.visible = false;
     if (this.fill) this.fill.visible = false;
     this.applyCascadedMaterials(this.scene);
-    if (this.quality !== 'normal') this.setCascadedShadowsEnabled(false);
+    if (this.isCsmQuality(this.quality)) {
+      this.setCascadedShadowsEnabled(true);
+    } else {
+      this.setCascadedShadowsEnabled(false);
+    }
+  }
+
+  isCsmQuality(level = this.quality) {
+    return level !== 'low' && level !== 'lowest';
   }
 
   // Yeni eklenen (araç/karakter) standart materyallere de CSM'yi uygular.
@@ -627,12 +666,21 @@ export class World {
     cam.updateProjectionMatrix();
   }
 
+  skyCloudOctaves(level = this.quality) {
+    if (level === 'lowest') return 2;
+    if (level === 'low') return 3;
+    return 4;
+  }
+
   buildSky() {
     const geo = new THREE.SphereGeometry(3200, 40, 24);
     const mat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       fog: false,
+      defines: {
+        CLOUD_OCTAVES: this.skyCloudOctaves(this.quality),
+      },
       uniforms: {
         zenithColor: { value: SKY_ZENITH },
         midColor: { value: SKY_MID },
@@ -672,11 +720,14 @@ export class World {
           float d = hash21(i + vec2(1.0, 1.0));
           return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
         }
+        #ifndef CLOUD_OCTAVES
+          #define CLOUD_OCTAVES 4
+        #endif
         float fbmCloud(vec2 p) {
           float s = 0.0;
           float a = 0.5;
           mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
-          for (int i = 0; i < 5; i++) {
+          for (int i = 0; i < CLOUD_OCTAVES; i++) {
             s += a * vnoise(p);
             p = m * p + vec2(11.7, 3.1);
             a *= 0.5;
@@ -732,11 +783,13 @@ export class World {
     sky.renderOrder = -10;
     this.scene.add(sky);
     this.sky = sky;
+    this.skyMat = mat;
   }
 
   buildTerrain() {
     const size = WORLD.size;
-    const segments = 220;
+    // 5 m ızgara (1600 / 320): görsel arazi fiziksel terrainHeightAt ile daha az sapar.
+    const segments = 320;
     const geo = new THREE.PlaneGeometry(size, size, segments, segments);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
@@ -852,7 +905,7 @@ export class World {
   }
 
   buildWater() {
-    const res = 192;
+    const res = 256;
     const data = new Uint8Array(res * res * 4);
     for (let j = 0; j < res; j++) {
       for (let i = 0; i < res; i++) {
@@ -992,6 +1045,7 @@ export class World {
     this.scene.add(water);
     this.water = water;
     this.waterMat = mat;
+    markReflective(water);
   }
 
   buildProps() {
@@ -2100,7 +2154,9 @@ export class World {
       group.add(knob);
 
       // Büyük ve Canlı Üs Bayrağı (4.2m x 2.3m) — dokuma kumaş PBR seti
-      const flagMat = this.pbrMaterial('fabric', { color: flagColor, side: THREE.DoubleSide });
+      // Her bölge kendi bayrak materyaline sahip; setZoneOwner rengi yerinde
+      // değiştirdiğinde diğer (nötr) bölgelerin bayrakları etkilenmez.
+      const flagMat = this.pbrMaterial('fabric', { color: flagColor, side: THREE.DoubleSide, uniqueKey: `zone:${zone.id}` });
       const flagGeo = new THREE.PlaneGeometry(4.2, 2.3, 14, 6);
       scaleGeometryUv(flagGeo, 7, 3.83);
       const flag = new THREE.Mesh(flagGeo, flagMat);
@@ -2177,25 +2233,34 @@ export class World {
 
   setCascadedShadowsEnabled(enabled) {
     if (!this.csm) return;
+    this.csmEnabled = enabled;
     for (const l of this.csm.lights) {
       l.visible = enabled;
       l.castShadow = enabled;
     }
-    if (this.sun) this.sun.visible = !enabled;
+    if (this.sun) {
+      this.sun.visible = !enabled;
+      this.sun.castShadow = enabled || this.quality !== 'lowest';
+    }
     if (this.fill) this.fill.visible = !enabled;
+    this._sunHasFocus = false;
   }
 
   setQuality(level = 'normal') {
     this.quality = level;
+    const csmOn = this.isCsmQuality(level);
+    const shadowsOn = level !== 'lowest';
+    const lowLights = level === 'low' || level === 'lowest';
     if (this.csm) {
-      this.setCascadedShadowsEnabled(level === 'normal');
+      this.setCascadedShadowsEnabled(csmOn);
     } else if (this.sun) {
-      this.sun.castShadow = level !== 'lowest';
+      this.sun.castShadow = shadowsOn;
     }
-    for (const m of this.treeMeshes) m.castShadow = level === 'normal';
+    if (this.sun) this.sun.castShadow = shadowsOn;
+    for (const m of this.treeMeshes) m.castShadow = shadowsOn;
     for (const m of this.palmMeshes) {
       m.visible = level !== 'lowest';
-      m.castShadow = level === 'normal';
+      m.castShadow = shadowsOn;
     }
     for (const m of this.bushMeshes) {
       m.visible = level !== 'lowest';
@@ -2208,21 +2273,31 @@ export class World {
     if (this.nearGrass) {
       this.nearGrass.visible = level !== 'lowest';
       this.nearGrassCenter.x = 1e9;
+      this.nearGrassCenter.z = 1e9;
       this.nearGrassTimer = 0;
+      this._nearJob = null;
     }
     for (const l of this.pointLights) {
-      l.intensity = level === 'normal' ? (l.userData.baseIntensity || 3) : 0;
+      l.intensity = l.userData.baseIntensity || 3;
+      l.visible = !lowLights;
     }
     for (const v of this.zoneVisuals.values()) {
       v.beam.visible = level !== 'lowest';
-      v.flag.castShadow = level === 'normal';
+      v.flag.castShadow = shadowsOn;
     }
     if (this.leafCards) {
       this.leafCards.visible = level !== 'lowest';
-      this.leafCards.castShadow = level === 'normal';
+      this.leafCards.castShadow = shadowsOn;
       this.leafCards.count = level === 'low'
         ? Math.ceil(this.leafCards.userData.fullCount * 0.6)
         : this.leafCards.userData.fullCount;
+    }
+    if (this.skyMat) {
+      const octaves = this.skyCloudOctaves(level);
+      if (this.skyMat.defines.CLOUD_OCTAVES !== octaves) {
+        this.skyMat.defines.CLOUD_OCTAVES = octaves;
+        this.skyMat.needsUpdate = true;
+      }
     }
   }
 
@@ -2282,13 +2357,12 @@ export class World {
       }
       this.sun.target.updateMatrixWorld();
     }
-    if (this.csm) {
+    if (this.csm && this.csmEnabled) {
       camera.updateMatrixWorld();
       this.csm.update();
       this.csm.updateUniforms();
-      this._csmScan = (this._csmScan || 0) - dt;
-      if (this._csmScan <= 0) {
-        this._csmScan = 0.5;
+      if (this._appliedCascades !== this.csm.cascades) {
+        this._appliedCascades = this.csm.cascades;
         this.applyCascadedMaterials(this.scene);
       }
     }

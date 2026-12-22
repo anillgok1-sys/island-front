@@ -6,8 +6,10 @@ import {
   ZONES, heightAt, terrainHeightAt, slopeAt, spawnAround, randomIslandSpawn, isBlocked,
   resolveObstacleCollisions, raySphere, terrainRay, rayObstacle, lineOfSight, seatPosition, createVehicleSpawns,
 } from '../shared/map.js';
-import { WEAPONS, weaponFor, isPrimaryWeapon, damageAtRange, createLoadout } from '../shared/weapons.js';
-import { botTick, createBotPlayer, resetBot } from './bots.js';
+import {
+  WEAPONS, weaponFor, isPrimaryWeapon, damageAtRange, createLoadout, KNIFE_SPEED_MULT,
+} from '../shared/weapons.js';
+import { botTick, createBotPlayer, resetBot, redistributeBotRoles } from './bots.js';
 
 const MAX_TEAM = 12;
 const TARGET_TEAM = 6;
@@ -192,7 +194,9 @@ export class Game {
   evictBotFromTeam(team) {
     for (const p of this.players.values()) {
       if (p.bot && (!team || p.team === team)) {
+        const botTeam = p.team;
         this.removePlayer(p.id, false, true);
+        redistributeBotRoles(this, team || botTeam);
         return true;
       }
     }
@@ -227,7 +231,16 @@ export class Game {
   sendRaw(ws, msg) {
     if (!ws || ws.readyState !== 1) return;
     try {
-      ws.send(JSON.stringify(msg));
+      ws.send(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    } catch {
+      // kapanmış soket
+    }
+  }
+
+  sendSerialized(ws, raw) {
+    if (!ws || ws.readyState !== 1) return;
+    try {
+      ws.send(raw);
     } catch {
       // kapanmış soket
     }
@@ -256,7 +269,10 @@ export class Game {
     if (!ws.rateWindowStart || now - ws.rateWindowStart > 1000) {
       ws.rateWindowStart = now;
       ws.rateCount = 0;
-      ws.typeCounts = {};
+      ws.typeCounts = Object.create(null);
+    }
+    if (!ws.typeCounts || typeof ws.typeCounts !== 'object' || Array.isArray(ws.typeCounts)) {
+      ws.typeCounts = Object.create(null);
     }
     // Boyut kontrolünden önce say: büyük çerçeveler de bütçeyi tüketmeli.
     if (++ws.rateCount > 90) return;
@@ -269,7 +285,7 @@ export class Game {
       return;
     }
     if (!msg || typeof msg.t !== 'string') return;
-    const limit = TYPE_LIMITS[msg.t];
+    const limit = Object.hasOwn(TYPE_LIMITS, msg.t) ? TYPE_LIMITS[msg.t] : undefined;
     if (limit !== undefined) {
       const used = ws.typeCounts[msg.t] || 0;
       if (used >= limit) return;
@@ -340,7 +356,12 @@ export class Game {
 
   sanitizeName(name) {
     if (typeof name !== 'string') return '';
-    return name.replace(/[\u0000-\u001f<>"'&`]/g, '').trim().slice(0, 16);
+    const cleaned = name.replace(
+      /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff<>"'&`]/g,
+      '',
+    ).trim();
+    // 16 karakter sınırı vekil (surrogate) çiftini ortadan bölmesin.
+    return Array.from(cleaned).slice(0, 16).join('');
   }
 
   onJoin(ws, msg) {
@@ -387,7 +408,10 @@ export class Game {
       vx: 0,
       vy: 0,
       vz: 0,
+      airVy: 0,
       aim: false,
+      aimSince: 0,
+      aimSettled: false,
       moving: false,
       sprint: false,
       crouch: false,
@@ -602,9 +626,12 @@ export class Game {
     p.vx = 0;
     p.vy = 0;
     p.vz = 0;
+    p.airVy = 0;
     p.yaw = Math.atan2(-spawn.x, -spawn.z);
     p.pitch = 0;
     p.aim = false;
+    p.aimSince = 0;
+    p.aimSettled = false;
     p.moving = false;
     p.sprint = false;
     p.crouch = false;
@@ -613,8 +640,15 @@ export class Game {
     p.respawnAt = 0;
     p.moveBudget = 2.0;
     p.lastInputAt = Date.now();
-    if (weapon.id === 'pistol') this.ensurePersonalScooter(p);
+    if (weapon.starterScooter) this.ensurePersonalScooter(p);
     else this.cleanupPersonalScooter(p);
+    if (p.bot) {
+      p.transport = null;
+      p.driveStuckCount = 0;
+      p.driveCheckAt = undefined;
+      p.driveRefX = undefined;
+      p.driveRefZ = undefined;
+    }
 
     if (p.ws) {
       this.sendTo(p, {
@@ -691,13 +725,21 @@ export class Game {
     const now = Date.now();
     p.yaw = normalizeAngle(num(msg.yaw, p.yaw));
     p.pitch = clamp(num(msg.pitch, p.pitch), -1.52, 1.52);
+    const wasAim = p.aim;
     p.aim = !!msg.aim;
-    p.sprint = !!msg.sprint;
+    if (p.aim) {
+      if (!wasAim || !p.aimSince) p.aimSince = now;
+    } else {
+      p.aimSince = 0;
+    }
     p.crouch = !!msg.crouch;
+    p.sprint = !!msg.sprint && !p.crouch;
     if (p.inVehicle) {
       p.moving = false;
+      p.sprint = false;
       p.vx = 0;
       p.vz = 0;
+      p.airVy = 0;
       return;
     }
 
@@ -712,8 +754,8 @@ export class Game {
     const ny = num(msg.y, p.y);
     const nz = num(msg.z, p.z);
     const d = Math.hypot(nx - prevX, nz - prevZ);
-    const speedMult = p.weapon === 'knife' ? 1.15 : 1;
-    const maxSpeed = (p.sprint ? PLAYER.sprintSpeed : PLAYER.walkSpeed) * speedMult;
+    const speedMult = p.weapon === 'knife' ? KNIFE_SPEED_MULT : 1;
+    const maxSpeed = (p.crouch ? PLAYER.crouchSpeed : p.sprint ? PLAYER.sprintSpeed : PLAYER.walkSpeed) * speedMult;
     p.moveBudget = Math.min(3.0, (p.moveBudget ?? 2.0) + maxSpeed * 1.25 * dt);
     if (d > p.moveBudget || Math.abs(nx) > 800 || Math.abs(nz) > 800) {
       this.sendTo(p, { t: 'correct', x: r2(p.x), y: r2(p.y), z: r2(p.z) });
@@ -723,22 +765,70 @@ export class Game {
     const col = sweepMove(prevX, prevZ, nx, nz, PLAYER.radius);
     p.x = col.x;
     p.z = col.z;
-    const ground = heightAt(p.x, p.z);
+    let ground = heightAt(p.x, p.z);
     const prevY = Number.isFinite(p.y) ? p.y : ground;
-    // Dikey konum: zıplama/düşüş fiziğiyle tutarlı iniş/çıkış; zemin altına
-    // gömülme veya anında metrelerce yükselme kabul edilmez.
-    const maxRise = 13 * dt + 0.25;
+    const swimZone = ground < WORLD.waterLevel - 0.9;
+    // Dik eğimde basamak üstü ışınlanma: istemciyle aynı kuralla hareketi geri al.
+    if (!swimZone && ground > prevY + PLAYER.stepHeight + 0.05 && slopeAt(p.x, p.z) > 0.9) {
+      p.x = prevX;
+      p.z = prevZ;
+      p.moveBudget = Math.min(3.0, p.moveBudget + d);
+      ground = heightAt(p.x, p.z);
+      p.vx = 0;
+      p.vz = 0;
+      p.moving = false;
+      p.sprint = false;
+      this.sendTo(p, { t: 'correct', x: r2(p.x), y: r2(p.y), z: r2(p.z) });
+      return;
+    }
     const maxFall = 45 * dt + 0.6;
-    const yMin = Math.max(ground - 0.6, prevY - maxFall);
-    const yMax = Math.max(yMin, Math.min(ground + 2.2, prevY + maxRise));
-    p.y = clamp(ny, yMin, yMax);
+    if (swimZone) {
+      // Yüzme bölgesinde zemine göre +2.2 tavanı uygulanmaz; su yüzeyi tavan olur.
+      p.airVy = 0;
+      const yMin = Math.max(ground - 0.6, prevY - maxFall);
+      const yMax = Math.max(yMin, Math.min(WORLD.waterLevel + 0.6, prevY + 13 * dt + 0.25));
+      p.y = clamp(ny, yMin, yMax);
+    } else {
+      const safeDt = Math.max(dt, 0.001);
+      const prevGround = heightAt(prevX, prevZ);
+      const wasGrounded = prevY <= prevGround + 0.12;
+      let airVy = Number.isFinite(p.airVy) ? p.airVy : 0;
+      let yMax;
+      if (wasGrounded) {
+        const maxJumpRise = PLAYER.jumpSpeed * safeDt + 0.3;
+        if (ny - prevY > 0.22 && ny - prevY <= maxJumpRise) {
+          // Zıplama başlangıcı: dikey hız istemcinin tek paket sıçramasından türetilir.
+          airVy = clamp((ny - prevY) / safeDt, 0, PLAYER.jumpSpeed);
+          yMax = Math.max(ground, prevY) + Math.max(0, airVy) * safeDt + 0.15;
+        } else {
+          // Zemin üstünde tutunma: zeminden en fazla 0.15 m yukarıda durabilir.
+          airVy = 0;
+          yMax = ground + 0.15;
+        }
+      } else {
+        // Havada yerçekimi: düşerken üst sınır da düşme hızıyla aşağı çekilir;
+        // böylece oyuncu her pakette en az yerçekimi kadar aşağı zorlanır ve
+        // havada asılı kalamaz (y = zemin + 2.2 istismarı engellenir).
+        airVy = Math.max(airVy - PLAYER.gravity * dt, -60);
+        yMax = prevY + airVy * safeDt + 0.15;
+      }
+      p.airVy = airVy;
+      const yMin = Math.max(
+        ground - 0.6,
+        prevY + Math.min(0, airVy) * safeDt - 0.15,
+        prevY - maxFall,
+      );
+      yMax = Math.max(yMin, yMax);
+      p.y = clamp(ny, yMin, yMax);
+    }
     p.swim = ground < WORLD.waterLevel - 0.9 && p.y < WORLD.waterLevel + 0.6;
     // Hareket/nişan durumu sunucuda gerçek yer değiştirmeden türetilir; istemci
     // "duruyorum" diyerek hareket saçılma cezasını atlatamaz.
-    const realSpeed = Math.hypot(p.x - prevX, p.z - prevZ) / dt;
-    p.vx = clamp((p.x - prevX) / dt, -40, 40);
-    p.vz = clamp((p.z - prevZ) / dt, -40, 40);
-    p.vy = clamp((p.y - prevY) / dt, -60, 30);
+    const safeDt = Math.max(dt, 0.001);
+    const realSpeed = Math.hypot(p.x - prevX, p.z - prevZ) / safeDt;
+    p.vx = clamp((p.x - prevX) / safeDt, -40, 40);
+    p.vz = clamp((p.z - prevZ) / safeDt, -40, 40);
+    p.vy = clamp((p.y - prevY) / safeDt, -60, 30);
     p.moving = realSpeed > 0.6;
     if (!p.moving) p.sprint = false;
   }
@@ -857,7 +947,11 @@ export class Game {
     shooter.spawnProtectUntil = 0;
     const origin = this.eyePos(shooter);
     const movingPenalty = shooter.moving ? weapon.spreadMove : 0;
-    const baseSpread = (shooter.aim ? weapon.spreadAim : weapon.spreadHip) + movingPenalty + (shooter.sprint ? 0.025 : 0);
+    const aimSettled = !!shooter.aim
+      && (now - (shooter.aimSince || 0) >= PLAYER.aimSettle * 1000)
+      && !shooter.sprint;
+    shooter.aimSettled = aimSettled;
+    const baseSpread = (aimSettled ? weapon.spreadAim : weapon.spreadHip) + movingPenalty + (shooter.sprint ? 0.025 : 0);
     const endpoints = [];
     const hits = new Map();
     let hitType = 'air';
@@ -888,13 +982,14 @@ export class Game {
       hit: hitType,
       target: [...hits.keys()][0] || null,
     });
-    if (shooter.bot && shooter.telemetry) {
-      shooter.telemetry.shots++;
-      if (hits.size > 0) shooter.telemetry.hits++;
-    }
 
+    let botHitLanded = false;
     for (const hit of hits.values()) {
-      const killed = this.applyDamage(hit.player, hit.amount, shooter, weapon, hit.head, hit.dir);
+      const target = hit.player;
+      const wasProtected = !target.alive || Date.now() < target.spawnProtectUntil;
+      const hpBefore = target.hp;
+      const killed = this.applyDamage(target, hit.amount, shooter, weapon, hit.head, hit.dir);
+      if (!wasProtected && (killed || target.hp < hpBefore)) botHitLanded = true;
       if (shooter.ws) {
         this.sendTo(shooter, {
           t: 'hitmark',
@@ -905,6 +1000,10 @@ export class Game {
           protected: Date.now() < hit.player.spawnProtectUntil,
         });
       }
+    }
+    if (shooter.bot && shooter.telemetry) {
+      shooter.telemetry.shots++;
+      if (botHitLanded) shooter.telemetry.hits++;
     }
     return true;
   }
@@ -938,6 +1037,13 @@ export class Game {
     if (victim.inVehicle) this.forceExitVehicle(victim);
     victim.alive = false;
     victim.hp = 0;
+    if (victim.bot) {
+      victim.transport = null;
+      victim.driveStuckCount = 0;
+      victim.driveCheckAt = undefined;
+      victim.driveRefX = undefined;
+      victim.driveRefZ = undefined;
+    }
     if (!isRedeploy) victim.deaths++;
     victim.streak = 0;
     victim.respawnAt = now + MATCH.respawnTime * 1000;
@@ -1014,10 +1120,14 @@ export class Game {
     p.seat = seat;
     p.crouch = false;
     p.aim = false;
+    p.aimSince = 0;
+    p.aimSettled = false;
     p.moving = false;
     p.sprint = false;
     p.vx = 0;
+    p.vy = 0;
     p.vz = 0;
+    p.airVy = 0;
     v.lastUpdate = Date.now();
     v.moveBudget = 3.0;
     this.syncOccupant(p);
@@ -1128,6 +1238,7 @@ export class Game {
     p.vx = 0;
     p.vy = 0;
     p.vz = 0;
+    p.airVy = 0;
     p.moveBudget = 1.5;
     p.lastInputAt = Date.now();
     this.sendTo(p, { t: 'exited', pos: spot, vehicle: this.vehicleSnapshot(v) });
@@ -1158,6 +1269,9 @@ export class Game {
     p.moving = false;
     p.sprint = false;
     p.swim = false;
+    p.vx = 0;
+    p.vz = 0;
+    p.airVy = 0;
   }
 
   onVehicleState(p, msg) {
@@ -1461,6 +1575,10 @@ export class Game {
       v.rx = 0;
       v.rz = 0;
       v.speed = 0;
+      v.moveBudget = 2.0;
+      v.lastResetAt = 0;
+      v.broadcastAt = 0;
+      v.lastUpdate = now;
     }
     for (const p of this.players.values()) {
       p.inVehicle = null;
@@ -1472,6 +1590,9 @@ export class Game {
       p.captures = 0;
       p.streak = 0;
       p.respawnAt = 0;
+      p.airVy = 0;
+      p.aimSince = 0;
+      p.aimSettled = false;
       if (p.bot) resetBot(p);
       this.spawnPlayer(p, p.bot ? (p.roleWeapon || p.weapon) : p.weapon);
     }
@@ -1607,6 +1728,8 @@ export class Game {
       x: r2(p.x),
       y: r2(p.y),
       z: r2(p.z),
+      vx: r2(p.vx),
+      vz: r2(p.vz),
       yaw: r2(p.yaw),
       pitch: r2(p.pitch),
       hp: Math.round(p.hp),
@@ -1700,6 +1823,8 @@ export class Game {
   }
 
   broadcastSnapshot() {
+    // Büyük gövde (oyuncular/araçlar/bölgeler) bir kez serileştirilir; kişiye
+    // özel `you` alanı yalnızca küçük bir ek olarak sonradan eklenir.
     const base = {
       t: 'snap',
       now: Date.now(),
@@ -1708,14 +1833,12 @@ export class Game {
       vehicles: this.vehiclesSnapshot(),
       zones: this.zonesSnapshot(),
     };
+    const baseJson = JSON.stringify(base);
+    const body = baseJson.slice(0, -1);
     for (const ws of this.clients) {
       if (!ws.player || ws.readyState !== 1) continue;
-      const msg = { ...base, you: this.selfSnapshot(ws.player) };
-      try {
-        ws.send(JSON.stringify(msg));
-      } catch {
-        // yoksay
-      }
+      const raw = body + ',"you":' + JSON.stringify(this.selfSnapshot(ws.player)) + '}';
+      this.sendSerialized(ws, raw);
     }
   }
 

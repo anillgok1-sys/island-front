@@ -2,6 +2,7 @@
 import * as THREE from '/vendor/three.module.js';
 import { VEHICLES, WORLD, clamp } from '/shared/config.js';
 import { heightAt, terrainHeightAt, resolveObstacleCollisions } from '/shared/map.js';
+import { markReflective } from './ssr-lite.js';
 
 const MAT = {
   metal: new THREE.MeshStandardMaterial({ color: 0x6f7a80, roughness: 0.45, metalness: 0.55, flatShading: true }),
@@ -228,6 +229,7 @@ export class VehicleSystem {
       steerSmooth: 0,
     };
     model.seatAnchor = (seat = 0) => seatAnchorLocal(model.type, seat);
+    markReflective(group);
     this.models.set(v.id, model);
     return model;
   }

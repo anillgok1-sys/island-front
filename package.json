@@ -4,13 +4,16 @@
   "private": true,
   "type": "module",
   "description": "Island Front - tarayıcıda oynanan 3D çok oyunculu ada savaşı",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
+    "bake": "node tools/bake-textures.mjs",
     "test": "node tests/protocol.test.mjs && node tests/game-rules.test.mjs && node tests/bot-ai.test.mjs"
   },
   "dependencies": {
-    "three": "^0.169.0",
     "ws": "^8.18.0"
   }
 }

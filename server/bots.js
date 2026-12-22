@@ -2,9 +2,9 @@
 // uzak hedeflere scooter/tekne ile gider, düşük canlıyken geri çekilir.
 import { WORLD, VEHICLES, MATCH, dist2d, clamp } from '../shared/config.js';
 import {
-  ZONES, heightAt, terrainHeightAt, lineOfSight, queryObstacles, OBSTACLE_HASH, resolveObstacleCollisions,
+  ZONES, heightAt, terrainHeightAt, lineOfSight, queryObstacles, OBSTACLE_HASH, resolveObstacleCollisions, isBlocked,
 } from '../shared/map.js';
-import { weaponFor } from '../shared/weapons.js';
+import { weaponFor, createLoadout } from '../shared/weapons.js';
 
 const BOT_NAMES = [
   'Poyraz', 'Kaptan', 'Sırtlan', 'Çakal', 'Deli', 'Kılıç', 'Şahin', 'Kartal',
@@ -51,6 +51,30 @@ function roleForNewBot(game, team) {
   return ROLE_PATTERN[count % ROLE_PATTERN.length];
 }
 
+// Takımdaki kalan botlara ROLE_PATTERN sırasına göre rol dağıtır; böylece bot
+// tahliyesi sonrası rol kompozisyonu (2 LMG, 2 tabanca, 1 av tüfeği, 1 nişancı)
+// korunur ve sonraki bot eklemeleri de aynı desene devam eder.
+export function redistributeBotRoles(game, team) {
+  const bots = [...game.players.values()].filter((p) => p.bot && p.team === team);
+  for (let i = 0; i < bots.length; i++) {
+    const p = bots[i];
+    const role = ROLE_PATTERN[i % ROLE_PATTERN.length];
+    if (p.roleWeapon === role) continue;
+    p.roleWeapon = role;
+    if (!p.alive) continue;
+    // Canlı botun elindeki bıçağa dokunma; ateşli silahtaysa yeni role uygun
+    // tutarlı şarjör/yedek ile güncelle (eski silahın mermi sayısı taşınmaz).
+    if (p.weapon === 'knife') continue;
+    const w = weaponFor(role);
+    p.primaryWeapon = role;
+    p.weapon = role;
+    p.loadout = createLoadout(role);
+    p.ammo = w.magSize;
+    p.reserve = w.reserve;
+    p.reloadingUntil = 0;
+  }
+}
+
 export function resetBot(p) {
   p.enemyId = null;
   p.targetLockUntil = 0;
@@ -69,6 +93,8 @@ export function resetBot(p) {
   p.retreatCooldownUntil = 0;
   p.driveStuckCount = 0;
   p.driveCheckAt = undefined;
+  p.driveRefX = undefined;
+  p.driveRefZ = undefined;
   p.strafeDir = 1;
   p.strafeSwitch = 0;
   p.burstCount = 0;
@@ -77,6 +103,9 @@ export function resetBot(p) {
   p.lastZ = 0;
   p.detourUntil = 0;
   p.detourAngle = 0;
+  p.airVy = 0;
+  p.aimSince = 0;
+  p.aimSettled = false;
   p.telemetry = newTelemetry();
 }
 
@@ -101,7 +130,10 @@ export function createBotPlayer(game, team) {
     vx: 0,
     vy: 0,
     vz: 0,
+    airVy: 0,
     aim: false,
+    aimSince: 0,
+    aimSettled: false,
     moving: false,
     sprint: false,
     crouch: false,
@@ -194,6 +226,20 @@ function zoneDef(id) {
   return ZONES.find((z) => z.id === id) || null;
 }
 
+// Bölge çevresinde su/engel içine düşmeyen rastgele kara noktası seçer.
+function randomGroundPoint(cx, cz, maxR, tries = 14) {
+  for (let i = 0; i < tries; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const r = Math.random() * maxR;
+    const x = cx + Math.cos(a) * r;
+    const z = cz + Math.sin(a) * r;
+    if (heightAt(x, z) < WORLD.waterLevel - 1) continue;
+    if (isBlocked(x, z, 0.9)) continue;
+    return { x, z };
+  }
+  return { x: cx, z: cz };
+}
+
 // --- Hedef seçimi ---------------------------------------------------------
 
 function needsObjective(game, bot, now) {
@@ -240,9 +286,7 @@ function chooseObjective(game, bot, now) {
   if (defend && Math.random() < 0.8) {
     bot.goalZone = defend.id;
     bot.goalDefense = true;
-    const a = Math.random() * Math.PI * 2;
-    const r = Math.random() * defend.captureRadius * 0.45;
-    bot.goal = { x: defend.x + Math.cos(a) * r, z: defend.z + Math.sin(a) * r };
+    bot.goal = randomGroundPoint(defend.x, defend.z, defend.captureRadius * 0.45);
     return;
   }
 
@@ -266,17 +310,13 @@ function chooseObjective(game, bot, now) {
     const chosen = candidates[0].def;
     bot.goalZone = chosen.id;
     bot.goalDefense = false;
-    const a = Math.random() * Math.PI * 2;
-    const r = Math.random() * chosen.captureRadius * 0.55;
-    bot.goal = { x: chosen.x + Math.cos(a) * r, z: chosen.z + Math.sin(a) * r };
+    bot.goal = randomGroundPoint(chosen.x, chosen.z, chosen.captureRadius * 0.55);
   } else {
     const own = defs.filter((d) => zoneState.get(d.id)?.owner === bot.team);
     const chosen = own[Math.floor(Math.random() * own.length)] || defs[0];
     bot.goalZone = chosen.id;
     bot.goalDefense = true;
-    const a = Math.random() * Math.PI * 2;
-    const r = Math.random() * chosen.captureRadius * 0.45;
-    bot.goal = { x: chosen.x + Math.cos(a) * r, z: chosen.z + Math.sin(a) * r };
+    bot.goal = randomGroundPoint(chosen.x, chosen.z, chosen.captureRadius * 0.45);
   }
 }
 
@@ -301,7 +341,12 @@ function findEnemy(game, bot) {
 // Düşman hedefini 6.5-10 sn sabitler; ışın kesilirse kısa süre sonra bırakır.
 function updateEnemy(game, bot, now) {
   const cur = bot.enemyId ? game.players.get(bot.enemyId) : null;
-  if (cur && cur.alive && now < bot.targetLockUntil) {
+  if (cur && cur.alive && now < cur.spawnProtectUntil) {
+    // Doğma korumalı hedefe kilit ve ateş sürdürülmez.
+    bot.enemyId = null;
+    bot.targetLockUntil = 0;
+  }
+  if (cur && cur.alive && cur.id === bot.enemyId && now < bot.targetLockUntil) {
     if (dist2d(bot.x, bot.z, cur.x, cur.z) <= 120) return;
   }
   bot.enemyId = null;
@@ -441,14 +486,16 @@ function maybeStartTransport(game, bot, now) {
     if (water && distGoal > 55) {
       const boat = nearestFreeVehicle(game, bot, 'boat', 150);
       if (boat) {
-        bot.transport = { phase: 'toVeh', vid: boat.id, kind: 'boat' };
+        bot.transport = { phase: 'toVeh', vid: boat.id, kind: 'boat', phaseAt: now, bestDist: null };
         return;
       }
     }
   }
   if (distGoal > 220) {
     const scooter = nearestFreeVehicle(game, bot, 'scooter', 34);
-    if (scooter) bot.transport = { phase: 'toVeh', vid: scooter.id, kind: 'scooter' };
+    if (scooter) {
+      bot.transport = { phase: 'toVeh', vid: scooter.id, kind: 'scooter', phaseAt: now, bestDist: null };
+    }
   }
 }
 
@@ -660,8 +707,9 @@ function botCombat(game, bot, enemy, now, dt) {
   bot.crouch = !!bot.reloadingUntil || dist > 38;
 
   // Av tüfeği 52 m menzilli, saçılma 42 m'ye dek düşüyor: 40 m'ye kadar ateş
-  // eder, 24 m üstünde yan kaçmak yerine hedefe kapanır.
-  const inRange = weapon.id === 'shotgun' ? dist <= 40 : weapon.id === 'sniper' ? dist >= 16 : true;
+  // eder, 24 m üstünde yan kaçmak yerine hedefe kapanır. Bıçak da yakın mesafe silahıdır.
+  const inRange = weapon.melee ? dist <= 3.0
+    : weapon.id === 'shotgun' ? dist <= 40 : weapon.id === 'sniper' ? dist >= 16 : true;
   const hasAmmo = bot.ammo > 0 || bot.reserve > 0;
   const reloading = bot.reloadingUntil && now < bot.reloadingUntil;
   const readyAt = Math.max(bot.reactionUntil, bot.nextShotAt);
@@ -677,7 +725,9 @@ function botCombat(game, bot, enemy, now, dt) {
     }
     const toX = (enemy.x - bot.x) / (dist || 1);
     const toZ = (enemy.z - bot.z) / (dist || 1);
-    if (weapon.id === 'shotgun' && dist > 24) {
+    if (weapon.melee && dist > 2.4) {
+      tryMove(game, bot, toX, toZ, 6.8, dt);
+    } else if (weapon.id === 'shotgun' && dist > 24) {
       // Av tüfeği ancak yakın mesafede etkili: doğrudan hedefe kapan.
       tryMove(game, bot, toX, toZ, dist > 30 ? 6.8 : 6.0, dt);
     } else {
@@ -767,7 +817,7 @@ function botRetreat(game, bot, enemy, weapon, now, dt) {
   }
 
   // Köşeye sıkışınca ateş et.
-  if (enemy && enemy.alive) {
+  if (enemy && enemy.alive && Date.now() >= (enemy.spawnProtectUntil || 0)) {
     const d = dist2d(bot.x, bot.z, enemy.x, enemy.z);
     if (d < 20) {
       const { dir } = aimDir(game, bot, enemy, weapon, 0.004);
@@ -779,7 +829,19 @@ function botRetreat(game, bot, enemy, weapon, now, dt) {
       }
     }
   }
-  tryMove(game, bot, dx / dl, dz / dl, 8.4, dt);
+  const stepX = dx / dl;
+  const stepZ = dz / dl;
+  const moved = tryMove(game, bot, stepX, stepZ, 8.4, dt);
+  if (moved) return true;
+  // Geri çekilme yolu kapalıysa yan/ters yönleri dene; hiçbiri açık değilse bu tur bitir.
+  for (const ang of [0.8, -0.8, 1.6, -1.6, 2.4, -2.4]) {
+    const c = Math.cos(ang);
+    const s = Math.sin(ang);
+    const rx = stepX * c - stepZ * s;
+    const rz = stepX * s + stepZ * c;
+    if (tryMove(game, bot, rx, rz, 8.4, dt)) return true;
+  }
+  return false;
 }
 
 // --- Hedefe yürüme --------------------------------------------------------
@@ -798,7 +860,9 @@ function botWalkObjective(game, bot, weapon, now, dt) {
 
   if (bot.transport && bot.transport.phase === 'toVeh') {
     const v = game.vehicle(bot.transport.vid);
-    if (!v || v.type !== bot.transport.kind || v.driver || v.passenger || v.passenger2) {
+    // Ulaşılamayan araca (ör. derin sudaki tekne) sonsuz yaklaşma döngüsünü kes.
+    const approachTimedOut = now - (bot.transport.phaseAt || now) > 20000;
+    if (approachTimedOut || !v || v.type !== bot.transport.kind || v.driver || v.passenger || v.passenger2) {
       bot.transport = null;
       bot.transportCooldownUntil = now + 4000;
     } else {
@@ -903,6 +967,11 @@ export function botTick(game, bot, now, dt) {
   bot.vz = 0;
   const wasX = bot.x;
   const wasZ = bot.z;
+  // Ateşli silahın mermisi tamamen bittiyse yakın dövüş bıçağına geç.
+  const heldWeapon = weaponFor(bot.weapon);
+  if (!heldWeapon.melee && bot.ammo <= 0 && bot.reserve <= 0) {
+    game.onSwitchWeapon(bot, { weapon: 'knife' });
+  }
   const weapon = weaponFor(bot.weapon);
 
   // Karar döngüsü (hedef kilidi + hedef seçimi burada, ~5/sn).

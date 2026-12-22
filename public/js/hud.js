@@ -7,11 +7,11 @@ const $ = (id) => document.getElementById(id);
 
 const DEFAULT_SETTINGS = {
   sensitivity: 1.0,
-  volume: 0,
+  volume: 60,
   quality: 'normal',
   weaponScroll: 'normal',
   hideInstructions: false,
-  soundEnabled: false,
+  soundEnabled: true,
   chatEnabled: true,
   autoRunEnabled: true,
 };
@@ -389,36 +389,36 @@ export class HUD {
     this.el.sensSlider?.addEventListener('input', () => {
       this.settings.sensitivity = Number(this.el.sensSlider.value);
       this.el.sensVal.textContent = this.settings.sensitivity.toFixed(2);
-      this.applySettings();
+      this.saveSettings();
     });
     this.el.volSlider?.addEventListener('input', () => {
       this.settings.volume = Number(this.el.volSlider.value);
       this.el.volVal.textContent = `${Math.round(this.settings.volume)}%`;
-      this.applySettings();
+      this.saveSettings();
     });
     this.el.qualitySelect?.addEventListener('change', () => {
       this.settings.quality = this.el.qualitySelect.value;
-      this.applySettings();
+      this.saveSettings();
     });
     this.el.scrollSelect?.addEventListener('change', () => {
       this.settings.weaponScroll = this.el.scrollSelect.value;
-      this.applySettings();
+      this.saveSettings();
     });
     this.el.hideInstructionsToggle?.addEventListener('change', () => {
       this.settings.hideInstructions = this.el.hideInstructionsToggle.checked;
-      this.applySettings();
+      this.saveSettings();
     });
     this.el.soundEnableToggle?.addEventListener('change', () => {
       this.settings.soundEnabled = this.el.soundEnableToggle.checked;
-      this.applySettings();
+      this.saveSettings();
     });
     this.el.chatEnableToggle?.addEventListener('change', () => {
       this.settings.chatEnabled = this.el.chatEnableToggle.checked;
-      this.applySettings();
+      this.saveSettings();
     });
     this.el.autoRunToggle?.addEventListener('change', () => {
       this.settings.autoRunEnabled = this.el.autoRunToggle.checked;
-      this.applySettings();
+      this.saveSettings();
     });
 
     this.el.fullscreenBtn?.addEventListener('click', () => {

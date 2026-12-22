@@ -36,6 +36,7 @@ export const PLAYER = {
   eyeHeight: 1.66,
   walkSpeed: 6.3,
   sprintSpeed: 9.3,
+  crouchSpeed: 3.0,
   swimSpeed: 3.4,
   accelGround: 46,
   accelAir: 9,
@@ -46,6 +47,7 @@ export const PLAYER = {
   spawnProtect: 2.5,
   stepHeight: 0.55,
   slopeLimit: 0.62,
+  aimSettle: 0.18,
 };
 
 export const TEAMS = {

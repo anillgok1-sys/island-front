@@ -40,6 +40,12 @@ class GTAOPass extends Pass {
 		this.output = 0;
 		this._renderGBuffer = true;
 		this._visibilityCache = new Map();
+		// Normal geçişinde gizlenecek nesnelerin önbelleği; her karede tüm
+		// sahneyi taramak yerine periyodik olarak (ve yapı değişince) yenilenir.
+		this._aoExcludedCandidates = null;
+		this._aoExcludedHidden = [];
+		this._aoExcludedPoll = 0;
+		this._aoExcludedChildCount = -1;
 		this.blendIntensity = 1.;
 
 		this.pdRings = 2.;
@@ -504,34 +510,99 @@ class GTAOPass extends Pass {
 
 	}
 
+	// Normal/derinlik geçişine girmemesi gereken nesne: sprite, nokta, çizgi,
+	// şeffaf materyal, alpha-testli yaprak/çim, derinlik yazmayan yüzeyler ve
+	// açıkça işaretlenmiş (userData.noAO) nesneler.
+	isExcludedFromNormalPass( object ) {
+
+		if ( object.isSprite || object.isPoints || object.isLine ) return true;
+		if ( object.userData && object.userData.noAO ) return true;
+
+		const material = object.material;
+		if ( ! material ) return false;
+
+		const check = ( mat ) => ! ! mat && (
+			mat.transparent === true ||
+			( mat.alphaTest !== undefined && mat.alphaTest > 0 ) ||
+			mat.depthWrite === false
+		);
+
+		return Array.isArray( material ) ? material.some( check ) : check( material );
+
+	}
+
+	buildOverrideCache() {
+
+		const list = [];
+		const scene = this.scene;
+		const self = this;
+		if ( scene ) {
+
+			scene.traverse( function ( object ) {
+
+				// Aday listesi yalnızca dışlama koşulunu sağlayan nesneleri tutar;
+				// override sırasında materyal değişmişse koşul yeniden kontrol edilir.
+				if ( self.isExcludedFromNormalPass( object ) ) list.push( object );
+
+			} );
+
+		}
+
+		this._aoExcludedCandidates = list;
+		this._aoExcludedChildCount = scene ? scene.children.length : -1;
+		this._aoExcludedPoll = 0;
+
+	}
+
+	invalidateVisibilityCache() {
+
+		this._aoExcludedCandidates = null;
+
+	}
+
 	overrideVisibility() {
 
 		const scene = this.scene;
-		const cache = this._visibilityCache;
+		if ( ! scene ) return;
 
-		scene.traverse( function ( object ) {
+		this._aoExcludedPoll ++;
+		if (
+			this._aoExcludedCandidates === null ||
+			this._aoExcludedChildCount !== scene.children.length ||
+			this._aoExcludedPoll >= 12
+		) {
 
-			cache.set( object, object.visible );
+			this.buildOverrideCache();
 
-			if ( object.isPoints || object.isLine ) object.visible = false;
+		}
 
-		} );
+		const hidden = this._aoExcludedHidden;
+		hidden.length = 0;
+		const candidates = this._aoExcludedCandidates;
+		for ( let i = 0; i < candidates.length; i ++ ) {
+
+			const object = candidates[ i ];
+			if ( object.visible && this.isExcludedFromNormalPass( object ) ) {
+
+				object.visible = false;
+				hidden.push( object );
+
+			}
+
+		}
 
 	}
 
 	restoreVisibility() {
 
-		const scene = this.scene;
-		const cache = this._visibilityCache;
+		const hidden = this._aoExcludedHidden;
+		for ( let i = 0; i < hidden.length; i ++ ) {
 
-		scene.traverse( function ( object ) {
+			hidden[ i ].visible = true;
 
-			const visible = cache.get( object );
-			object.visible = visible;
-
-		} );
-
-		cache.clear();
+		}
+		hidden.length = 0;
+		this._visibilityCache.clear();
 
 	}
 

@@ -1,4 +1,4 @@
-// Klavye, fare ve pointer-lock yönetimi.
+// Klavye, fare, dokunmatik ve pointer-lock yönetimi.
 const GAME_KEYS = new Set([
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyE', 'KeyF', 'KeyR', 'KeyC', 'KeyM', 'KeyN', 'KeyT',
   'KeyV', 'KeyJ', 'KeyH', 'KeyQ',
@@ -8,11 +8,23 @@ const GAME_KEYS = new Set([
   'Tab', 'Escape', 'Enter', 'F3',
 ]);
 
+// Dokunmatik buton adı -> klavye kodu eşlemesi
+const TOUCH_TO_KEY = {
+  jump: 'Space',
+  crouch: 'ControlLeft',
+  vehicle: 'KeyE',
+  reload: 'KeyR',
+  sprint: 'ShiftLeft',
+  view: 'KeyV',
+  interact: 'KeyF',
+};
+
 export class Input {
   constructor(canvas) {
     this.canvas = canvas;
     this.keys = new Set();
     this.justPressed = new Set();
+    this.touchKeys = new Set();
     this.mouseDX = 0;
     this.mouseDY = 0;
     this.wheelDelta = 0;
@@ -20,6 +32,12 @@ export class Input {
     this.right = false;
     this.leftJust = false;
     this.locked = false;
+    // Pointer lock alınamadığında (tarayıcı reddi / dokunmatik) fare-dokunmatik
+    // bakışını yine de çalıştırır. Oyunu duraklatma anlamına gelmez.
+    this.fallbackLook = false;
+    this.touchMode = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
     this.lockListeners = [];
     this.enabled = false;
     this.chatOpen = false;
@@ -37,13 +55,18 @@ export class Input {
     });
 
     document.addEventListener('mousemove', (e) => {
-      if (!this.locked) return;
+      if (!this.locked && !this.fallbackLook) return;
+      if (this.fallbackLook && !this.locked && !this.enabled) return;
       this.mouseDX += e.movementX || 0;
       this.mouseDY += e.movementY || 0;
     });
 
     document.addEventListener('mousedown', (e) => {
-      if (!this.locked || !this.enabled) return;
+      if ((!this.locked && !this.fallbackLook) || !this.enabled) return;
+      if (this.fallbackLook && !this.locked) {
+        // Arayüz düğmelerine tıklamalar oyun ateşi sayılmasın.
+        if (e.target !== this.canvas) return;
+      }
       if (e.button === 0) {
         this.left = true;
         this.leftJust = true;
@@ -57,7 +80,7 @@ export class Input {
     });
 
     document.addEventListener('wheel', (e) => {
-      if (!this.locked || !this.enabled || this.chatOpen) return;
+      if ((!this.locked && !this.fallbackLook) || !this.enabled || this.chatOpen) return;
       if (Math.abs(e.deltaY) > 0) {
         this.wheelDelta += e.deltaY > 0 ? 1 : -1;
       }
@@ -66,8 +89,11 @@ export class Input {
     document.addEventListener('contextmenu', (e) => e.preventDefault());
 
     document.addEventListener('pointerlockchange', () => {
-      this.locked = document.pointerLockElement === this.canvas;
-      if (!this.locked) {
+      const locked = document.pointerLockElement === this.canvas;
+      if (locked === this.locked) return;
+      this.locked = locked;
+      if (locked) this.fallbackLook = false;
+      if (!locked) {
         this.left = false;
         this.right = false;
       }
@@ -76,8 +102,12 @@ export class Input {
 
     window.addEventListener('blur', () => {
       this.keys.clear();
+      this.touchKeys.clear();
       this.left = false;
       this.right = false;
+      this.touchMoveX = 0;
+      this.touchMoveY = 0;
+      for (const k of Object.values(TOUCH_TO_KEY)) this.touchKeys.delete(k);
     });
   }
 
@@ -85,8 +115,52 @@ export class Input {
     this.lockListeners.push(fn);
   }
 
+  setFallbackLook(on) {
+    this.fallbackLook = !!on;
+  }
+
+  setTouchMode(on) {
+    this.touchMode = !!on;
+    if (on) this.fallbackLook = true;
+  }
+
+  setTouchMove(x, y) {
+    this.touchMoveX = Math.max(-1, Math.min(1, x));
+    this.touchMoveY = Math.max(-1, Math.min(1, y));
+  }
+
+  addLook(dx, dy) {
+    this.mouseDX += dx;
+    this.mouseDY += dy;
+  }
+
+  // ad: 'fire' | 'aim' | TOUCH_TO_KEY anahtarları ('jump', 'crouch', ...)
+  setTouchButton(name, down) {
+    if (name === 'fire') {
+      if (down) {
+        if (!this.left) this.leftJust = true;
+        this.left = true;
+      } else {
+        this.left = false;
+      }
+      return;
+    }
+    if (name === 'aim') {
+      this.right = !!down;
+      return;
+    }
+    const code = TOUCH_TO_KEY[name];
+    if (!code) return;
+    if (down) {
+      if (!this.touchKeys.has(code)) this.justPressed.add(code);
+      this.touchKeys.add(code);
+    } else {
+      this.touchKeys.delete(code);
+    }
+  }
+
   lock() {
-    if (this.locked) return;
+    if (this.locked || this.touchMode) return;
     try {
       const p = this.canvas.requestPointerLock();
       if (p && p.catch) p.catch(() => {});
@@ -95,12 +169,13 @@ export class Input {
     }
   }
 
-  unlock() {
+  unlock(force = false) {
+    if (this.touchMode && !force) return;
     if (document.pointerLockElement) document.exitPointerLock();
   }
 
   down(code) {
-    return this.keys.has(code);
+    return this.keys.has(code) || this.touchKeys.has(code);
   }
 
   pressed(code) {
@@ -129,11 +204,14 @@ export class Input {
 
   reset() {
     this.keys.clear();
+    this.touchKeys.clear();
     this.justPressed.clear();
     this.left = false;
     this.right = false;
     this.mouseDX = 0;
     this.mouseDY = 0;
     this.wheelDelta = 0;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
   }
 }

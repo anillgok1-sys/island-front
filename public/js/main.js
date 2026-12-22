@@ -5,7 +5,7 @@ import {
   heightAt, slopeAt, queryObstacles, OBSTACLE_HASH,
   resolveObstacleCollisions, raySphere, terrainRay, rayObstacle,
 } from '/shared/map.js';
-import { WEAPONS, WEAPON_ORDER, weaponFor } from '/shared/weapons.js';
+import { WEAPONS, WEAPON_ORDER, weaponFor, KNIFE_SPEED_MULT } from '/shared/weapons.js';
 import { World } from './world.js';
 import { loadTextureLibrary } from './textures.js';
 import { CharacterManager } from './characters.js';
@@ -13,7 +13,7 @@ import { VehicleSystem } from './vehicles.js';
 import { WeaponSystem } from './weapons.js';
 import { HUD } from './hud.js';
 import { Net } from './net.js';
-import { SSRLitePass } from './ssr-lite.js';
+import { SSRLitePass, markReflective, unmarkReflective } from './ssr-lite.js';
 import { Input } from './input.js';
 import { AudioSystem } from './audio.js';
 
@@ -95,6 +95,15 @@ export class Game {
     this.vehicles = new VehicleSystem(this.scene, this.net, this.audio);
     this.weapons = new WeaponSystem(this.scene, this.camera, this.audio);
     this.weapons.root.visible = false;
+    markReflective(this.weapons.root);
+    // Dokunmatik cihaz tespiti: sanal joystick/butonlar ve fallback bakış.
+    const touchCapable = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
+      || ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+    this.touchCapable = touchCapable;
+    if (touchCapable) {
+      this.input.setTouchMode(true);
+      document.body.classList.add('touch-mode');
+    }
     this.idleInput = { down: () => false };
 
     this.mouseSens = BASE_MOUSE_SENS;
@@ -137,6 +146,18 @@ export class Game {
     this.slideSpeed = 0;
     this.inputAcc = 0;
     this.vehiclePrompt = null;
+    this.vehiclePromptTimer = 0;
+    this.aimHeld = 0;
+    this.lockFallbackTimer = null;
+    this.clipDistSmooth = 2.95;
+    this.simAcc = 0;
+    this.simJump = false;
+    this.simFire = false;
+    this.shadowFrame = 0;
+    this.swimHintAt = 0;
+    this.respawnSentAt = 0;
+    this.clockOffset = 0;
+    this.reconnecting = false;
 
     this.inVehicle = null;
     this.seat = null;
@@ -166,17 +187,20 @@ export class Game {
       onRedeploy: () => this.requestRedeploy(),
       onSwitchWeapon: (weaponId) => this.switchWeapon(weaponId),
       onToggleView: () => this.toggleThirdPerson(),
-      onResume: () => this.input.lock(),
+      onResume: () => (this.input.touchMode ? this.input.setFallbackLook(true) : this.tryLock()),
       onLeave: () => this.leaveMatch(),
       onChat: (text, scope) => this.net.send({ t: 'chat', text, scope }),
       onChatOpen: () => {
         this.input.chatOpen = true;
+        this.input.reset();
         this.input.unlock();
       },
       onChatClosed: () => {
         this.input.chatOpen = false;
+        this.input.reset();
         if (this.joined && this.alive && !this.hud.tacticalMapOpen && !this.hud.settingsOpen) {
-          this.input.lock();
+          if (this.input.touchMode) this.input.setFallbackLook(true);
+          else this.tryLock();
         }
       },
       onMapToggled: (open) => {
@@ -184,7 +208,8 @@ export class Game {
           this.hud.hidePause();
           this.input.unlock();
         } else if (this.joined && this.alive && !this.hud.chatOpen && !this.hud.settingsOpen) {
-          this.input.lock();
+          if (this.input.touchMode) this.input.setFallbackLook(true);
+          else this.tryLock();
         }
       },
       onSettingsChanged: (settings) => this.applySettings(settings),
@@ -197,7 +222,12 @@ export class Game {
     this.hud.setPlayEnabled(false);
     this.bindNetwork();
     this.bindEvents();
-    this.initWorld();
+    this.bindTouchControls();
+    this.initWorld().catch((err) => {
+      console.error('[init] Dünya başlatılamadı:', err);
+      const t = document.querySelector('#loading .load-text');
+      if (t) t.textContent = 'ADA YÜKLENEMEDİ — WebGL desteğini kontrol edip sayfayı yenileyin.';
+    });
   }
 
   // Doku kütüphanesi (önceden pişirilmiş KTX2) asenkron yüklenir; dünya hazır
@@ -321,9 +351,11 @@ export class Game {
   }
 
   renderScene(dt) {
-    // Gölge haritaları karede yalnızca ana RenderPass'te bir kez üretilir;
-    // GTAO'nun normal geçişi aynı haritaları yeniden kullanır.
-    this.renderer.shadowMap.needsUpdate = true;
+    // Gölge haritaları her karede değil ~30 Hz'de (2 karede bir) yenilenir;
+    // GTAO'nun normal geçişi aynı haritaları yeniden kullanır. En düşük kalitede
+    // gölge haritası hiç güncellenmez.
+    this.shadowFrame = (this.shadowFrame + 1) % 2;
+    this.renderer.shadowMap.needsUpdate = this.quality !== 'lowest' && this.shadowFrame === 0;
     if (this.composer && this.quality === 'normal') {
       this.composer.render(dt);
     } else {
@@ -357,7 +389,7 @@ export class Game {
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
 
-    const shadowsOn = !!this.world?.csm || level !== 'lowest';
+    const shadowsOn = level !== 'lowest';
     if (this.renderer.shadowMap.enabled !== shadowsOn) {
       this.renderer.shadowMap.enabled = shadowsOn;
       this.scene.traverse((o) => {
@@ -373,6 +405,7 @@ export class Game {
     this.weapons.maxParticles = level === 'lowest' ? 35 : level === 'low' ? 120 : 350;
     this.weapons.viewLight.intensity = level === 'lowest' ? 0 : 2.4;
     if (this.world) this.world.setQuality(level);
+    if (this.renderer.shadowMap.enabled) this.renderer.shadowMap.needsUpdate = true;
     if (this.composer) {
       this.composer.setPixelRatio(ratio);
       this.composer.setSize(window.innerWidth, window.innerHeight);
@@ -386,29 +419,51 @@ export class Game {
     window.addEventListener('resize', () => this.onResize());
     this.canvas.addEventListener('mousedown', () => {
       if (this.joined && this.alive && !this.input.locked && !this.isOverlayOpen() && !this.hud.chatOpen) {
-        this.input.lock();
+        this.tryLock();
       }
     });
     document.addEventListener('keydown', (e) => {
       if (!this.joined || this.hud.chatOpen || this.hud.menuVisible) return;
       if (e.code === 'KeyM' && !e.repeat && this.hud.tacticalMapOpen) {
+        // Harita açıkken oyun kontrolü devre dışı olduğundan kapatma burada ele alınır.
         e.preventDefault();
         this.hud.toggleTacticalMap(false);
-      } else if (e.code === 'Escape' && this.hud.tacticalMapOpen) {
+        return;
+      }
+      if (e.code === 'Escape' && this.hud.tacticalMapOpen) {
         e.preventDefault();
         this.hud.toggleTacticalMap(false);
       } else if (e.code === 'Escape' && this.hud.settingsOpen) {
         e.preventDefault();
         this.hud.closeSettings();
+      } else if (e.code === 'Escape' && this.input.fallbackLook && !this.input.locked) {
+        e.preventDefault();
+        if (this.joined && this.alive && !this.isOverlayOpen()) {
+          this.hud.showPause();
+          this.hud.toggleScoreboard(false);
+        }
       }
+    });
+    window.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      if (this.hud?.showToast) this.hud.showToast('Grafik bağlamı kayboldu; sayfayı yenileyin.', true);
+    });
+    document.addEventListener('pointerdown', (e) => {
+      if (this.input.touchMode && e.target === this.canvas) this.tryLock();
     });
     this.input.onLockChange((locked) => {
       if (locked) {
+        if (this.lockFallbackTimer) {
+          clearTimeout(this.lockFallbackTimer);
+          this.lockFallbackTimer = null;
+        }
+        this.input.setFallbackLook(false);
         this.hud.hidePause();
         if (this.hud.tacticalMapOpen) this.hud.toggleTacticalMap(false);
         if (this.hud.settingsOpen) this.hud.closeSettings();
         return;
       }
+      if (this.input.touchMode) return;
       if (!this.joined || this.hud.chatOpen || this.hud.menuVisible) return;
       if (this.hud.tacticalMapOpen || this.hud.settingsOpen) return;
       if (!this.hud.el.respawn.classList.contains('hidden')) return;
@@ -416,6 +471,23 @@ export class Game {
       this.hud.showPause();
       this.hud.toggleScoreboard(false);
     });
+  }
+
+  // Pointer lock'u dener; tarayıcı reddederse (veya kısa sürede kilit alınamazsa)
+  // fallback bakış moduna geçer ve kullanıcıyı bilgilendirir.
+  tryLock() {
+    if (this.input.touchMode || this.input.locked) return;
+    this.input.lock();
+    if (this.lockFallbackTimer) clearTimeout(this.lockFallbackTimer);
+    this.lockFallbackTimer = setTimeout(() => {
+      this.lockFallbackTimer = null;
+      if (!this.input.locked && !this.input.touchMode && (this.joined || this.pendingJoin)) {
+        if (!this.input.fallbackLook) {
+          this.input.setFallbackLook(true);
+          this.hud.showToast('Fare kilidi alınamadı; bakış/ateş yine de çalışıyor.');
+        }
+      }
+    }, 650);
   }
 
   bindNetwork() {
@@ -446,14 +518,49 @@ export class Game {
     this.net.on('joined', (m) => this.onJoined(m));
     this.net.on('left', (m) => this.onLeft(m));
     this.net.on('chat', (m) => this.hud.addChat(m.from, m.text, m.team, m.scope));
+    this.net.on('reloadAnim', (m) => { this.characters?.triggerReload?.(m.id, m.duration); });
+    this.net.on('respawn', (m) => { if (m.player) this.characters?.triggerSpawn?.(m.player.id); });
+    this.net.on('reconnecting', (m) => this.onReconnecting(m));
+    this.net.on('reconnected', () => this.onReconnected());
     this.net.on('disconnected', () => this.onDisconnected());
+  }
+
+  onReconnecting(m) {
+    if (!this.joined) return;
+    this.reconnecting = true;
+    this.input.reset();
+    this.hud.showToast(`Bağlantı koptu; yeniden bağlanılıyor (${m.attempt}/${m.max})...`, true);
+    const banner = document.getElementById('reconnectBanner');
+    if (banner) {
+      banner.textContent = `YENİDEN BAĞLANILIYOR (${m.attempt}/${m.max})...`;
+      banner.classList.remove('hidden');
+    }
+  }
+
+  onReconnected() {
+    this.reconnecting = false;
+    const banner = document.getElementById('reconnectBanner');
+    if (banner) banner.classList.add('hidden');
+    // Eski oyuncu/araç durumu sunucudan welcome/spawned/snap ile yeniden gelir.
+    this.characters.clear();
+    this.vehicles.clearControlled();
+    this.inVehicle = null;
+    this.seat = null;
+    this.controlledVid = null;
+    this.hud.hideRespawn();
+    this.hud.hideResults();
+    this.hud.showToast('Bağlantı yeniden kuruldu.');
   }
 
   async startJoin(data) {
     this.pendingJoin = data;
     this.audio.init();
     this.input.reset();
-    this.input.lock();
+    if (this.input.touchMode) {
+      this.input.setFallbackLook(true);
+    } else {
+      this.tryLock();
+    }
     this.hud.el.menuError.textContent = '';
     this.hud.setPlayEnabled(false);
     try {
@@ -466,6 +573,101 @@ export class Game {
         this.hud.showMenuError(err && err.message ? err.message : 'Sunucuya bağlanılamadı.');
       }
     }
+  }
+
+  // Dokunmatik cihazlar: sanal joystick (hareket), sağ yarıda sürükleme (bakış)
+  // ve eylem butonları. Masaüstünde bu öğeler CSS ile gizlidir.
+  bindTouchControls() {
+    if (!this.touchCapable) return;
+    const joy = document.getElementById('touchJoystick');
+    const knob = document.getElementById('touchKnob');
+    const look = document.getElementById('touchLook');
+    const root = document.getElementById('touchControls');
+    if (!joy || !knob || !look || !root) return;
+    let joyPointer = null;
+    const updateJoy = (e) => {
+      const rect = joy.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const maxR = rect.width * 0.36;
+      let dx = e.clientX - cx;
+      let dy = e.clientY - cy;
+      const len = Math.hypot(dx, dy);
+      if (len > maxR) {
+        dx = (dx / len) * maxR;
+        dy = (dy / len) * maxR;
+      }
+      knob.style.transform = `translate(${dx}px, ${dy}px)`;
+      this.input.setTouchMove(dx / maxR, dy / maxR);
+    };
+    joy.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      joyPointer = e.pointerId;
+      try { joy.setPointerCapture(e.pointerId); } catch { /* yoksay */ }
+      updateJoy(e);
+    });
+    joy.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== joyPointer) return;
+      e.preventDefault();
+      updateJoy(e);
+    });
+    const endJoy = (e) => {
+      if (e.pointerId !== joyPointer) return;
+      joyPointer = null;
+      knob.style.transform = 'translate(0px, 0px)';
+      this.input.setTouchMove(0, 0);
+    };
+    joy.addEventListener('pointerup', endJoy);
+    joy.addEventListener('pointercancel', endJoy);
+
+    let lookPointer = null;
+    let lastX = 0;
+    let lastY = 0;
+    look.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      lookPointer = e.pointerId;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      try { look.setPointerCapture(e.pointerId); } catch { /* yoksay */ }
+    });
+    look.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== lookPointer) return;
+      e.preventDefault();
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      const sens = Math.max(1.2, this.camera.fov / BASE_FOV) * 2.2;
+      this.input.addLook(dx * sens, dy * sens);
+    });
+    const endLook = (e) => {
+      if (e.pointerId === lookPointer) lookPointer = null;
+    };
+    look.addEventListener('pointerup', endLook);
+    look.addEventListener('pointercancel', endLook);
+
+    root.querySelectorAll('[data-touch]').forEach((btn) => {
+      const name = btn.dataset.touch;
+      const down = (e) => {
+        e.preventDefault();
+        btn.classList.add('active');
+        this.input.setTouchButton(name, true);
+      };
+      const up = (e) => {
+        e.preventDefault();
+        btn.classList.remove('active');
+        this.input.setTouchButton(name, false);
+      };
+      btn.addEventListener('pointerdown', down);
+      btn.addEventListener('pointerup', up);
+      btn.addEventListener('pointercancel', up);
+      btn.addEventListener('pointerleave', (e) => {
+        if (e.buttons) up(e);
+      });
+    });
+    // Sayfa kaydırma/zoom engeli (yalnızca oyun alanında).
+    this.canvas.style.touchAction = 'none';
+    root.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
   // --- Sunucu olayları ----------------------------------------------------
@@ -681,7 +883,16 @@ export class Game {
       : m.byName
         ? `${m.byName} seni ${weaponName} ile devirdi. Haritadan konuşlanma üssü seç.`
         : 'Haritadan takımının kontrolündeki yanıp sönen bir üs seç.';
-    if (!this.matchOver) this.hud.showRespawn(info, m.respawnAt);
+    // Sunucu-istemci saat farkını telafi et: geri sayım sunucunun kendi
+    // respawnAt değerine göre hesaplanır, erken tıklama reddedilmez.
+    const respawnMs = MATCH.respawnTime * 1000;
+    if (typeof m.respawnAt === 'number') {
+      this.clockOffset = (m.respawnAt - respawnMs) - Date.now();
+    }
+    const adjustedRespawnAt = typeof m.respawnAt === 'number'
+      ? m.respawnAt - this.clockOffset
+      : m.respawnAt;
+    if (!this.matchOver) this.hud.showRespawn(info, adjustedRespawnAt);
     this.hud.setInteractHint('');
     this.hud.toggleScoreboard(false);
     this.input.unlock();
@@ -870,19 +1081,23 @@ export class Game {
     this.vehicles.snapAll(m.vehicles);
     for (const z of m.zones) this.world.setZoneOwner(z.id, z.owner);
     this.hud.hideRespawn();
-    this.hud.showPause();
-    this.input.unlock();
+    // Yeni maç duraklatma menüsüyle başlamasın; oyun kaldığı yerden akar.
+    this.hud.hidePause();
+    this.hud.showToast('Yeni maç başladı!');
+    if (!this.input.touchMode && !this.input.locked) this.tryLock();
   }
 
   onCorrect(m) {
     const d = Math.hypot(m.x - this.localPos.x, m.z - this.localPos.z);
+    const k = 1 - Math.exp(-25 * this.frameDt);
     if (d > 3) {
       this.localPos.set(m.x, m.y, m.z);
       this.velocity.set(0, 0, 0);
+      if (this.thirdPerson) this.clipDistSmooth = 2.95;
     } else {
-      this.localPos.x += (m.x - this.localPos.x) * 0.35;
-      this.localPos.z += (m.z - this.localPos.z) * 0.35;
-      this.localPos.y += (m.y - this.localPos.y) * 0.35;
+      this.localPos.x += (m.x - this.localPos.x) * k;
+      this.localPos.z += (m.z - this.localPos.z) * k;
+      this.localPos.y += (m.y - this.localPos.y) * k;
     }
   }
 
@@ -905,6 +1120,9 @@ export class Game {
   }
 
   onDisconnected() {
+    this.reconnecting = false;
+    const banner = document.getElementById('reconnectBanner');
+    if (banner) banner.classList.add('hidden');
     if (this.leaving) return;
     if (!this.joined) {
       if (this.pendingJoin) {
@@ -961,15 +1179,22 @@ export class Game {
   requestRespawn(weapon, zoneId = null) {
     if (!this.you || this.you.alive) return;
     this.audio.ui();
-    this.input.lock();
+    if (!this.input.touchMode) this.tryLock();
+    this.respawnSentAt = Date.now();
     this.net.send({ t: 'respawn', weapon, zone: zoneId });
     this.hud.el.deploy.disabled = true;
     setTimeout(() => {
       if (this.joined && this.you && !this.you.alive && !this.hud.el.respawn.classList.contains('hidden')) {
         this.hud.deployEnabled = true;
         this.hud.el.deploy.disabled = false;
+        // Sunucu isteği reddettiyse/geciktiyse kilitli kalma; kısa uyarı ver.
+        if (this.input.locked && Date.now() - this.respawnSentAt >= 1500) {
+          this.input.unlock();
+          this.input.setFallbackLook(!this.input.touchMode);
+          this.hud.showToast('Doğma isteği henüz işlenmedi; tekrar deneyin.', true);
+        }
       }
-    }, 2200);
+    }, 1600);
   }
 
   requestRedeploy() {
@@ -1015,7 +1240,7 @@ export class Game {
   // --- Girdi --------------------------------------------------------------
 
   handleLook(mouse) {
-    if (!this.input.locked) return;
+    if (!this.input.locked && !this.input.fallbackLook) return;
     if (this.inVehicle && this.seat === 0 && !this.thirdPerson) return;
     const aimingNow = this.input.right && this.alive;
     const fovScale = clamp(this.camera.fov / BASE_FOV, 0.25, 1.2);
@@ -1027,6 +1252,8 @@ export class Game {
 
   toggleThirdPerson() {
     if (!this.alive || this.matchOver) return;
+    // Yolcu koltuğunda kamera her zaman göz hizasıdır; V bildirimi gösterme.
+    if (this.inVehicle && this.seat !== 0) return;
     this.thirdPerson = !this.thirdPerson;
     this.hud.setViewMode(this.thirdPerson, this.autoRun);
     this.audio.ui();
@@ -1038,6 +1265,7 @@ export class Game {
       const muted = this.audio.toggleMute();
       this.hud.settings.soundEnabled = !muted;
       this.hud.syncSettingsUI();
+      this.hud.saveSettings();
       this.hud.showToast(muted ? 'Ses kapatıldı (N)' : 'Ses açıldı (N)');
     }
     if (this.input.pressed('F3')) this.hud.toggleDebug();
@@ -1086,7 +1314,9 @@ export class Game {
     const wheel = this.input.consumeWheel();
     const scrollMode = this.hud.settings.weaponScroll || 'normal';
     if (wheel !== 0 && scrollMode !== 'off') {
-      this.switchWeapon(this.weaponId === 'knife' ? primary : 'knife');
+      const dir = scrollMode === 'inverted' ? -wheel : wheel;
+      const target = dir > 0 ? 'knife' : primary;
+      if (target !== this.weaponId) this.switchWeapon(target);
     }
 
     if (this.input.pressed('KeyE') || this.input.pressed('KeyF')) this.toggleVehicle();
@@ -1125,9 +1355,14 @@ export class Game {
         this.hud.setViewMode(this.thirdPerson, this.autoRun);
       }
     }
-    const forward = (wDown || this.autoRun ? 1 : 0) - (sDown ? 1 : 0);
-    const strafe = (input.down('KeyD') || input.down('ArrowRight') ? 1 : 0)
+    let forward = (wDown || this.autoRun ? 1 : 0) - (sDown ? 1 : 0);
+    let strafe = (input.down('KeyD') || input.down('ArrowRight') ? 1 : 0)
       - (input.down('KeyA') || input.down('ArrowLeft') ? 1 : 0);
+    // Dokunmatik sanal joystick klavye hareketine eklenir.
+    if (input.touchMoveX || input.touchMoveY) {
+      strafe += input.touchMoveX;
+      forward += -input.touchMoveY;
+    }
     const crouchHeld = input.down('ControlLeft') || input.down('ControlRight') || input.down('KeyC');
     const wasSwimming = this.swimming;
     const wasGrounded = this.onGround;
@@ -1136,11 +1371,11 @@ export class Game {
     this.crouching = crouchHeld && !this.swimming;
     this.sprinting = (input.down('ShiftLeft') || this.autoRun) && forward > 0 && !this.crouching && !this.swimming;
 
-    const speedMult = this.weaponId === 'knife' ? 1.12 : 1.0;
+    const speedMult = this.weaponId === 'knife' ? KNIFE_SPEED_MULT : 1.0;
     const maxSpeed = (this.swimming
       ? PLAYER.swimSpeed
       : this.crouching
-        ? 3.0
+        ? (PLAYER.crouchSpeed ?? 3.0)
         : this.sprinting
           ? PLAYER.sprintSpeed
           : PLAYER.walkSpeed) * (this.swimming ? 1.0 : speedMult);
@@ -1163,9 +1398,10 @@ export class Game {
       this.velocity.z *= f;
     }
 
-    if (this.onGround && !this.swimming && !this.crouching && input.pressed('Space')) {
+    if (this.onGround && !this.swimming && !this.crouching && this.simJump) {
       this.velocity.y = PLAYER.jumpSpeed;
       this.onGround = false;
+      this.simJump = false;
       this.audio.footstep('grass');
     }
 
@@ -1298,7 +1534,13 @@ export class Game {
     const canAim = this.alive && !(this.inVehicle && this.seat === 0);
     const wantAim = this.input.right && canAim;
     const wantScope = wantAim && weapon.scope;
+    const prevAim = this.aiming;
     this.aiming = wantAim;
+    // Etkin nişan (dağılımı gerçekten daraltan) sabit durma süresi ister; sunucu
+    // aynı kuralı aimSettle ile uygular.
+    if (this.aiming && !this.sprinting && !this.swimming) this.aimHeld += dt;
+    else this.aimHeld = 0;
+    if (prevAim && !this.aiming) this.aimHeld = 0;
     this.scoped = wantScope;
     this.weapons.setAiming(wantAim, wantScope);
     const showFirstPersonGun = this.alive
@@ -1329,11 +1571,19 @@ export class Game {
     if (!this.you || !this.alive || this.matchOver) return;
     if (this.inVehicle && this.seat === 0) return;
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
-    if (this.swimming) return;
+    if (this.swimming) {
+      if (this.input.leftJust || (this.input.left && performance.now() - this.swimHintAt > 2500)) {
+        this.swimHintAt = performance.now();
+        this.hud.showToast('Suda ateş edilemez.');
+      }
+      return;
+    }
     if (this.weapons.reloadUntil && performance.now() < this.weapons.reloadUntil) return;
     const weapon = weaponFor(this.weaponId);
-    const wantsFire = weapon.auto ? this.input.left : this.input.leftJust;
-    if (!wantsFire || this.fireCooldown > 0) return;
+    const wantsFire = weapon.auto ? this.input.left : this.simFire;
+    if (!wantsFire) return;
+    this.simFire = false;
+    if (this.fireCooldown > 0) return;
     if (this.you.reloading) return;
     if (!weapon.melee && this.you.ammo <= 0) {
       this.requestReload();
@@ -1437,7 +1687,7 @@ export class Game {
     if (this.inVehicle) {
       const model = this.vehicles.get(this.inVehicle);
       if (model) {
-        if (this.seat === 0 && !this.thirdPerson) {
+        if (this.seat === 0 && this.thirdPerson) {
           if (!this.characters.localRider) this.setupLocalRider();
           this.vehicles.chaseCamera(this.camera, dt);
         } else {
@@ -1495,6 +1745,14 @@ export class Game {
       if (tHit !== null && tHit < clipDist) clipDist = Math.max(0.45, tHit - 0.25);
       const oHit = rayObstacle(pivotX, pivotY, pivotZ, nx, ny, nz, clipDist);
       if (oHit !== null && oHit < clipDist) clipDist = Math.max(0.45, oHit - 0.25);
+      // Duvar kenarında ani sıçrama yerine yumuşak yaklaşma/uzaklaşma.
+      if (clipDist < this.clipDistSmooth) {
+        this.clipDistSmooth += (clipDist - this.clipDistSmooth) * (1 - Math.exp(-30 * dt));
+      } else {
+        this.clipDistSmooth += (clipDist - this.clipDistSmooth) * (1 - Math.exp(-6 * dt));
+      }
+      this.clipDistSmooth = Math.min(this.clipDistSmooth, clipDist + 0.001);
+      clipDist = this.clipDistSmooth;
 
       desiredX = pivotX + nx * clipDist;
       desiredY = Math.max(heightAt(desiredX, desiredZ) + 0.35, pivotY + ny * clipDist);
@@ -1525,8 +1783,11 @@ export class Game {
   sendInput(dt) {
     this.inputAcc += dt;
     if (this.inputAcc < 0.05) return;
-    this.inputAcc = 0;
+    // Artığı taşı: sabit 20 Hz gönderim (30/144 FPS'te hız düşmesin).
+    this.inputAcc = Math.min(this.inputAcc - 0.05, 0.05);
     const speed = Math.hypot(this.velocity.x, this.velocity.z);
+    const aimSettled = this.aiming && !this.sprinting
+      && this.aimHeld >= (PLAYER.aimSettle ?? 0.18);
     this.net.send({
       t: 'input',
       x: this.localPos.x,
@@ -1540,13 +1801,15 @@ export class Game {
       moving: this.moving || speed > 0.6,
       sprint: this.sprinting,
       crouch: this.crouching,
-      aim: this.aiming,
+      aim: aimSettled,
     });
   }
 
   computeSpread() {
     const weapon = weaponFor(this.weaponId);
-    return (this.aiming ? weapon.spreadAim : weapon.spreadHip)
+    const aimSettled = this.aiming && !this.sprinting
+      && this.aimHeld >= (PLAYER.aimSettle ?? 0.18);
+    return (aimSettled ? weapon.spreadAim : weapon.spreadHip)
       + (this.moving ? weapon.spreadMove : 0)
       + (this.sprinting ? 0.025 : 0);
   }
@@ -1565,11 +1828,16 @@ export class Game {
     return s;
   }
 
-  updateVehiclePrompt() {
+  updateVehiclePrompt(dt = 0) {
     if (!this.alive || this.inVehicle || this.matchOver) {
       this.vehiclePrompt = null;
+      this.vehiclePromptTimer = 0;
       return;
     }
+    // Aracı 10 Hz'de ara (her karede tüm araçları taramak gereksiz).
+    this.vehiclePromptTimer -= dt;
+    if (this.vehiclePromptTimer > 0 && this.vehiclePrompt !== undefined) return;
+    this.vehiclePromptTimer = 0.1;
     const near = this.vehicles.nearest(this.localPos.x, this.localPos.z);
     if (!near) {
       this.vehiclePrompt = null;
@@ -1660,18 +1928,33 @@ export class Game {
     if (canControl) {
       this.handleLook(mouse);
       this.handleActions();
-      if (!this.inVehicle) this.updateOnFoot(dt);
+      if (this.input.pressed('Space')) this.simJump = true;
+      if (this.input.leftJust) this.simFire = true;
     } else {
       this.moving = false;
       this.sprinting = false;
       this.crouching = false;
     }
 
-    this.updateVehicles(dt, canControl);
-    this.updateVehiclePrompt();
+    // Sabit adımlı (60 Hz) simülasyon: kare hızından bağımsız fizik; kare
+    // başına en fazla 5 adım (0.05 sn kırpma) işlenir.
+    const FIXED_DT = 1 / 60;
+    this.simAcc = Math.min(this.simAcc + dt, 0.05);
+    let simSteps = 0;
+    while (this.simAcc + 1e-6 >= FIXED_DT && simSteps < 5) {
+      this.simAcc -= FIXED_DT;
+      simSteps++;
+      if (canControl) {
+        if (!this.inVehicle) this.updateOnFoot(FIXED_DT);
+        this.handleCombat(FIXED_DT);
+      }
+      this.updateVehicles(FIXED_DT, canControl);
+    }
+    if (simSteps > 0 || !canControl || this.inVehicle) this.simJump = false;
+
+    this.updateVehiclePrompt(dt);
     this.updateWeaponState(dt, mouse);
     this.updateCamera(dt);
-    if (canControl) this.handleCombat(dt);
     this.sendInput(dt);
 
     if (this.snapshot) {
@@ -1703,7 +1986,7 @@ export class Game {
     }
 
     if (this.characters.localRider) {
-      if (!this.inVehicle || this.seat !== 0 || !this.alive || this.thirdPerson) {
+      if (!this.inVehicle || this.seat !== 0 || !this.alive || !this.thirdPerson) {
         this.characters.hideLocalRider();
       } else {
         const model = this.vehicles.get(this.inVehicle);
@@ -1721,5 +2004,11 @@ export class Game {
   }
 }
 
-const game = new Game();
-window.__islandFront = game;
+try {
+  const game = new Game();
+  window.__islandFront = game;
+} catch (err) {
+  console.error('[init] Oyun başlatılamadı:', err);
+  const t = document.querySelector('#loading .load-text');
+  if (t) t.textContent = 'WEBGL BAŞLATILAMADI — Tarayıcınızda WebGL2 desteği gerekli.';
+}

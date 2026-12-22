@@ -1,4 +1,7 @@
-// WebSocket istemcisi ve olay dağıtıcısı.
+// WebSocket istemcisi ve olay dağıtıcısı. Kısa bağlantı kopmalarında
+// (kasıtlı close/leave hariç) sınırlı denemeli otomatik yeniden bağlanma yapar.
+const RECONNECT_DELAYS = [1500, 3000, 5000];
+
 export class Net {
   constructor() {
     this.ws = null;
@@ -8,6 +11,10 @@ export class Net {
     this.ping = 0;
     this.lastPingAt = 0;
     this.pingTimer = null;
+    this.intentional = false;
+    this.reconnectTimer = null;
+    this.reconnectAttempts = 0;
+    this.reconnecting = false;
   }
 
   on(type, fn) {
@@ -23,6 +30,7 @@ export class Net {
   }
 
   connect() {
+    this.intentional = false;
     return new Promise((resolve, reject) => {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = `${proto}//${location.host}/ws`;
@@ -33,15 +41,17 @@ export class Net {
         reject(err);
         return;
       }
+      const ws = this.ws;
       const timeout = setTimeout(() => {
         if (!settled) {
           settled = true;
           reject(new Error('Sunucu yanıt vermedi.'));
-          try { this.ws?.close(); } catch { /* soket zaten kapanmış olabilir */ }
+          try { ws.close(); } catch { /* soket zaten kapanmış olabilir */ }
         }
       }, 8000);
 
-      this.ws.addEventListener('open', () => {
+      ws.addEventListener('open', () => {
+        if (this.ws !== ws) return;
         this.connected = true;
         clearTimeout(timeout);
         if (!settled) {
@@ -51,7 +61,8 @@ export class Net {
         this.pingLoop();
       });
 
-      this.ws.addEventListener('message', (event) => {
+      ws.addEventListener('message', (event) => {
+        if (this.ws !== ws) return;
         let msg;
         try {
           msg = JSON.parse(event.data);
@@ -65,22 +76,27 @@ export class Net {
         this.emit(msg.t, msg);
       });
 
-      this.ws.addEventListener('close', () => {
+      ws.addEventListener('close', () => {
+        if (this.ws !== ws) return;
         this.connected = false;
         clearTimeout(timeout);
         if (this.pingTimer) {
           clearTimeout(this.pingTimer);
           this.pingTimer = null;
         }
+        this.ws = null;
         if (!settled) {
           settled = true;
           reject(new Error('Sunucu bağlantısı kapandı.'));
+        } else if (!this.intentional && this.joinPayload && !this.reconnecting) {
+          // Bağlantı koptu: otomatik yeniden bağlanmayı dene.
+          this.scheduleReconnect();
+          return;
         }
-        this.ws = null;
-        this.emit('disconnected', {});
+        if (!this.reconnecting) this.emit('disconnected', {});
       });
 
-      this.ws.addEventListener('error', () => {
+      ws.addEventListener('error', () => {
         clearTimeout(timeout);
         if (!settled) {
           settled = true;
@@ -88,6 +104,43 @@ export class Net {
         }
       });
     });
+  }
+
+  scheduleReconnect() {
+    if (this.reconnectAttempts >= RECONNECT_DELAYS.length) {
+      this.reconnecting = false;
+      this.joinPayload = null;
+      this.emit('disconnected', {});
+      return;
+    }
+    this.reconnecting = true;
+    const attempt = this.reconnectAttempts + 1;
+    this.reconnectAttempts = attempt;
+    const delay = RECONNECT_DELAYS[attempt - 1] ?? 5000;
+    this.emit('reconnecting', { attempt, max: RECONNECT_DELAYS.length });
+    this.reconnectTimer = setTimeout(async () => {
+      this.reconnectTimer = null;
+      if (this.intentional || !this.joinPayload) {
+        this.reconnecting = false;
+        return;
+      }
+      try {
+        await this.connect();
+        this.reconnecting = false;
+        this.reconnectAttempts = 0;
+        if (this.joinPayload) this.ws.send(JSON.stringify(this.joinPayload));
+        else this.ws.send(JSON.stringify({ t: 'join', name: 'Asker', team: 'red', weapon: 'pistol' }));
+        this.emit('reconnected', {});
+      } catch {
+        if (this.ws) {
+          try { this.ws.close(); } catch { /* yoksay */ }
+          this.ws = null;
+        }
+        this.connected = false;
+        this.reconnecting = false;
+        this.scheduleReconnect();
+      }
+    }, delay);
   }
 
   join(payload) {
@@ -119,7 +172,13 @@ export class Net {
   }
 
   close() {
+    this.intentional = true;
+    this.reconnecting = false;
     this.joinPayload = null;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.pingTimer) {
       clearTimeout(this.pingTimer);
       this.pingTimer = null;

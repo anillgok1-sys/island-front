@@ -947,3 +947,64 @@ test('Anti-cheat: araç hareket bütçesi, arazi kısıtı, sıfırlama bekleme 
   assert.equal(isBlocked(p.x, p.z, PLAYER.radius * 0.9), false, 'Çıkış noktası engel içinde olmamalı');
   assert.ok(heightAt(p.x, p.z) > 0.5, 'Scooter çıkışı karada olmalı');
 });
+
+test('Anti-cheat: derin suda yüzme Y senkronu, havada asılı kalma ve çömelme hızı', { timeout: 5000 }, (t) => {
+  const game = newGame();
+  cleanup(t, game);
+  const ws = join(game, 'Yuzucu', 'blue', 'pistol');
+  removeBots(game);
+  const p = ws.player;
+  const x = 0;
+  const z = 760;
+  const ground = heightAt(x, z);
+  assert.ok(ground < WORLD.waterLevel - 3, 'Test noktası derin su olmalı');
+  // Yüzeydeki oyuncu: tavan ground+2.2 değil su yüzeyi olmalı, Y korunmalı.
+  const surfaceY = WORLD.waterLevel - 0.5;
+  p.x = x; p.z = z; p.y = surfaceY;
+  p.lastInputAt = Date.now() - 50;
+  p.moveBudget = 2.0;
+  game.onInput(p, { x, y: surfaceY, z, yaw: 0, pitch: 0 });
+  assert.ok(Math.abs(p.y - surfaceY) < 0.05, `Yüzeydeki oyuncu Y korunmalı (${p.y})`);
+  assert.equal(p.swim, true, 'Derin suda swim=true olmalı');
+
+  // Havada asılı kalma: zeminden 2.2 m yukarıda tutunmaya çalışan oyuncu düşmeli.
+  const spot = { x: 0, z: 0 };
+  let h = heightAt(spot.x, spot.z);
+  for (let r = 0; r < 60 && !(h > 3 && !isBlocked(spot.x, spot.z, 1.2)); r++) { spot.x = r * 9; spot.z = r * 5; h = heightAt(spot.x, spot.z); }
+  standAt(p, spot.x, spot.z, h + 2.2);
+  p.airVy = 0;
+  for (let i = 0; i < 25; i++) {
+    p.lastInputAt = Date.now() - 50;
+    p.moveBudget = 2.0;
+    game.onInput(p, { x: spot.x, y: h + 2.2, z: spot.z, yaw: 0, pitch: 0 });
+  }
+  assert.ok(p.y < h + 1.5, `Oyuncu havada asılı kalmamalı (y=${p.y}, zemin=${h})`);
+
+  // Çömelme hızı: sprint+çömelme birlikteyken hareket bütçesi çömelme hızıyla sınırlı.
+  standAt(p, spot.x, spot.z, h);
+  p.crouch = true;
+  p.sprint = true;
+  p.lastInputAt = Date.now() - 50;
+  p.moveBudget = 2.0;
+  const before = p.x;
+  game.onInput(p, { x: p.x + 0.5, y: h, z: p.z, yaw: 0, pitch: 0, sprint: true, crouch: true });
+  assert.equal(p.sprint, false, 'Çömelirken sprint etkisiz olmalı');
+  assert.ok(p.x > before, 'Küçük adım kabul edilmeli');
+});
+
+test('Güvenlik: sanitizeName bidi/sıfır genişlikli karakterleri ve vekil çifti bölmeyi engeller', { timeout: 5000 }, (t) => {
+  const game = newGame();
+  cleanup(t, game);
+  const ws = join(game, 'Temiz', 'red', 'pistol');
+  const p = ws.player;
+  const cleaned = game.sanitizeName('A\u202eB\u200bC\u2066D');
+  assert.equal(cleaned.includes('\u202e'), false);
+  assert.equal(cleaned.includes('\u200b'), false);
+  assert.equal(cleaned.includes('\u2066'), false);
+  // 16 vekil çift: kırpma vekil çifti ortadan bölmemeli.
+  const emojis = '😀'.repeat(20);
+  const cut = game.sanitizeName(emojis);
+  assert.equal(Array.from(cut).length, 16);
+  assert.equal(cut.includes('\ufffd'), false);
+  assert.equal(p.name.length > 0, true);
+});

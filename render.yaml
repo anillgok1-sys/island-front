@@ -3,9 +3,13 @@ services:
     name: island-front
     runtime: node
     plan: free
-    buildCommand: npm install
+    buildCommand: npm ci
     startCommand: node server/index.js
     healthCheckPath: /healthz
     envVars:
       - key: NODE_ENV
         value: production
+      # Render ters proxy arkasında gerçek istemci IP'si X-Forwarded-For'dan okunur
+      # (IP başına WS bağlantı ve HTTP istek limitleri aksi halde tüm kullanıcılarca paylaşılır).
+      - key: TRUST_PROXY
+        value: "true"

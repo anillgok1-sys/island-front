@@ -94,31 +94,44 @@ function dataTexture(data, size, { srgb = false, aniso = 8 } = {}) {
   return tex;
 }
 
+function createProceduralMaterialSet(kind, maxAniso = 8) {
+  const d = generateMaterialData(kind);
+  return {
+    map: dataTexture(d.albedo, d.size, { srgb: true, aniso: maxAniso }),
+    normalMap: dataTexture(d.normal, d.size, { aniso: maxAniso }),
+    ormMap: dataTexture(d.orm, d.size, { aniso: maxAniso }),
+    tile: d.tile,
+    normalStrength: d.normalStrength,
+  };
+}
+
+function createProceduralUtilityTextures(maxAniso = 8) {
+  const util = generateUtilityData();
+  return {
+    macroMap: dataTexture(util.macro, util.macroSize, { aniso: 1 }),
+    detailMap: dataTexture(util.detail, util.detailSize, { aniso: maxAniso }),
+  };
+}
+
 // Dönen nesne: { sets: { kind: { map, normalMap, ormMap, tile, normalStrength } }, macroMap, detailMap }
 // map albedo (sRGB), normalMap teğet uzayı (OpenGL +Y), ormMap R=AO G=roughness B=metalness.
 export function createTextureLibrary(maxAniso = 8) {
   const sets = {};
   for (const kind of Object.keys(MATERIAL_DEFS)) {
-    const d = generateMaterialData(kind);
-    sets[kind] = {
-      map: dataTexture(d.albedo, d.size, { srgb: true, aniso: maxAniso }),
-      normalMap: dataTexture(d.normal, d.size, { aniso: maxAniso }),
-      ormMap: dataTexture(d.orm, d.size, { aniso: maxAniso }),
-      tile: d.tile,
-      normalStrength: d.normalStrength,
-    };
+    sets[kind] = createProceduralMaterialSet(kind, maxAniso);
   }
-  const util = generateUtilityData();
-  const macroMap = dataTexture(util.macro, util.macroSize, { aniso: 1 });
-  const detailMap = dataTexture(util.detail, util.detailSize, { aniso: maxAniso });
-  return { sets, macroMap, detailMap, source: 'procedural' };
+  const util = createProceduralUtilityTextures(maxAniso);
+  return { sets, macroMap: util.macroMap, detailMap: util.detailMap, source: 'procedural' };
 }
 
 // Önceden pişirilmiş KTX2 doku setlerini (tools/bake-textures.mjs) GPU'ya uygun
-// sıkıştırılmış biçimde yükler. Herhangi bir dosya/transcoder hatasında prosedürel
-// üretime geri döner; böylece oyun KTX2 olmadan da açılır.
+// sıkıştırılmış biçimde yükler. Her malzeme seti bağımsız yüklenir; yalnızca
+// başarısız olan set(ler) prosedürel üretilir, yarım kalan dokular atılır.
 export async function loadTextureLibrary(renderer, maxAniso = 8, onProgress = null) {
   let loader = null;
+  const kinds = Object.keys(MATERIAL_DEFS);
+  const total = kinds.length * 3 + 2;
+  let loadedCount = 0;
   try {
     const { KTX2Loader } = await import('/vendor/jsm/loaders/KTX2Loader.js');
     loader = new KTX2Loader()
@@ -126,53 +139,90 @@ export async function loadTextureLibrary(renderer, maxAniso = 8, onProgress = nu
       .setWorkerLimit(4)
       .detectSupport(renderer);
     const base = '/textures/ktx2/';
-    const kinds = Object.keys(MATERIAL_DEFS);
-    const total = kinds.length * 3 + 2;
-    let loadedCount = 0;
     const loadTex = async (file, srgb, aniso) => {
-      const tex = await loader.loadAsync(base + file);
-      tex.name = file;
-      tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.wrapT = THREE.RepeatWrapping;
-      tex.anisotropy = aniso;
-      tex.minFilter = THREE.LinearMipmapLinearFilter;
-      tex.magFilter = THREE.LinearFilter;
-      tex.generateMipmaps = false;
-      tex.needsUpdate = true;
-      if (onProgress) onProgress(++loadedCount, total);
-      return tex;
+      try {
+        const tex = await loader.loadAsync(base + file);
+        tex.name = file;
+        tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.anisotropy = aniso;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.generateMipmaps = false;
+        tex.needsUpdate = true;
+        return tex;
+      } finally {
+        if (onProgress) onProgress(++loadedCount, total);
+      }
     };
-    const setJobs = kinds.map(async (kind) => {
-      const [map, normalMap, ormMap] = await Promise.all([
+    const loadTextureSet = async (kind) => {
+      const results = await Promise.allSettled([
         loadTex(`${kind}_albedo.ktx2`, true, maxAniso),
         loadTex(`${kind}_normal.ktx2`, false, maxAniso),
         loadTex(`${kind}_orm.ktx2`, false, maxAniso),
       ]);
-      return [kind, {
-        map,
-        normalMap,
-        ormMap,
-        tile: MATERIAL_DEFS[kind].tile,
-        normalStrength: MATERIAL_DEFS[kind].normalStrength,
-      }];
-    });
+      const rejected = results.find((r) => r.status === 'rejected');
+      if (rejected) {
+        for (const r of results) {
+          if (r.status === 'fulfilled') {
+            try { r.value.dispose(); } catch { /* yoksay */ }
+          }
+        }
+        console.warn(`[textures] ${kind} KTX2 seti yüklenemedi, bu set prosedürel üretiliyor:`, rejected.reason);
+        return { ok: false, set: createProceduralMaterialSet(kind, maxAniso) };
+      }
+      const [map, normalMap, ormMap] = results.map((r) => r.value);
+      return {
+        ok: true,
+        set: {
+          map,
+          normalMap,
+          ormMap,
+          tile: MATERIAL_DEFS[kind].tile,
+          normalStrength: MATERIAL_DEFS[kind].normalStrength,
+        },
+      };
+    };
+    const setJobs = kinds.map(async (kind) => [kind, await loadTextureSet(kind)]);
     const macroJob = loadTex('util_macro.ktx2', false, 1);
     const detailJob = loadTex('util_detail.ktx2', false, maxAniso);
     const entries = await Promise.all(setJobs);
-    const [macroMap, detailMap] = await Promise.all([macroJob, detailJob]);
-    const sets = Object.fromEntries(entries);
-    if (loader) {
-      loader.dispose();
-      loader = null;
+    const utilResults = await Promise.allSettled([macroJob, detailJob]);
+    let macroMap;
+    let detailMap;
+    let utilOk = true;
+    if (utilResults[0].status === 'fulfilled' && utilResults[1].status === 'fulfilled') {
+      macroMap = utilResults[0].value;
+      detailMap = utilResults[1].value;
+    } else {
+      utilOk = false;
+      for (const r of utilResults) {
+        if (r.status === 'fulfilled') {
+          try { r.value.dispose(); } catch { /* yoksay */ }
+        }
+      }
+      const rejected = utilResults.find((r) => r.status === 'rejected');
+      console.warn('[textures] Yardımcı KTX2 dokuları yüklenemedi, prosedürel üretiliyor:', rejected?.reason);
+      const util = createProceduralUtilityTextures(maxAniso);
+      macroMap = util.macroMap;
+      detailMap = util.detailMap;
     }
-    return { sets, macroMap, detailMap, source: 'ktx2' };
+    const sets = {};
+    let allKtx2 = utilOk;
+    for (const [kind, loaded] of entries) {
+      sets[kind] = loaded.set;
+      if (!loaded.ok) allKtx2 = false;
+    }
+    return { sets, macroMap, detailMap, source: allKtx2 ? 'ktx2' : 'hybrid' };
   } catch (err) {
-    if (loader) {
-      try { loader.dispose(); } catch { /* yoksay */ }
-    }
     console.warn('[textures] KTX2 dokuları yüklenemedi, prosedürel üretime dönülüyor:', err);
     return createTextureLibrary(maxAniso);
+  } finally {
+    if (loader) {
+      try { loader.dispose(); } catch { /* yoksay */ }
+      loader = null;
+    }
   }
 }
 

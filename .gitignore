@@ -2,4 +2,8 @@ node_modules/
 .DS_Store
 *.log
 .env
+.env.*
 tests/playtest/results/
+coverage/
+dist/
+Thumbs.db
