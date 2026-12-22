@@ -44,7 +44,8 @@ const PERMISSIONS_POLICY = 'geolocation=(), microphone=(), camera=(), payment=()
 // public/index.html satır içi script/style içermez; harici modüller ve ws bağlantısı serbesttir.
 const CSP = [
   "default-src 'self'",
-  "script-src 'self'",
+  // shortcut: Three.js basis_transcoder.js (Emscripten embind) calls newFunc(Function, args) inside a blob: worker; remove 'unsafe-eval' when upgrading to a -sDYNAMIC_EXECUTION=0 build or dedicated same-origin worker CSP
+  "script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "media-src 'self' data: blob:",
