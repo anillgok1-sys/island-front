@@ -409,8 +409,6 @@ export class World {
     this.grassMesh = null;
     this.pointLights = [];
     this.geoCache = new Map();
-    this.materialKinds = new WeakMap();
-    this.reflectiveMeshes = [];
     this.leafCards = null;
     this.csm = null;
     this.csmMaterials = new WeakSet();
@@ -478,7 +476,6 @@ export class World {
     }
     const mat = new THREE.MeshStandardMaterial(params);
     this.materialCache.set(key, mat);
-    this.materialKinds.set(mat, texture || null);
     return mat;
   }
 
@@ -510,7 +507,6 @@ export class World {
       dithering: true,
     });
     this.materialCache.set(key, mat);
-    this.materialKinds.set(mat, kind);
     return mat;
   }
 
@@ -614,14 +610,6 @@ export class World {
       if (Array.isArray(o.material)) o.material.forEach(install);
       else install(o.material);
     });
-  }
-
-  getReflectiveMeshes() {
-    const out = [];
-    for (const m of this.structureMeshes || []) {
-      if (this.materialKinds.get(m.material) === 'metal') out.push(m);
-    }
-    return out;
   }
 
   // Gölge kamerasının kapsama alanını değiştirir. Menüde tüm ada, oyunda ise
@@ -1669,8 +1657,6 @@ export class World {
       mesh.matrixAutoUpdate = false;
       mesh.name = 'static-merged';
       this.scene.add(mesh);
-      if (!this.structureMeshes) this.structureMeshes = [];
-      this.structureMeshes.push(mesh);
     }
     for (const g of this.geoCache.values()) g.dispose();
     this.geoCache.clear();

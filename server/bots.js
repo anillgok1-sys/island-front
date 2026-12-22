@@ -659,7 +659,9 @@ function botCombat(game, bot, enemy, now, dt) {
   bot.aim = true;
   bot.crouch = !!bot.reloadingUntil || dist > 38;
 
-  const inRange = weapon.id === 'shotgun' ? dist <= 34 : weapon.id === 'sniper' ? dist >= 16 : true;
+  // Av tüfeği 52 m menzilli, saçılma 42 m'ye dek düşüyor: 40 m'ye kadar ateş
+  // eder, 24 m üstünde yan kaçmak yerine hedefe kapanır.
+  const inRange = weapon.id === 'shotgun' ? dist <= 40 : weapon.id === 'sniper' ? dist >= 16 : true;
   const hasAmmo = bot.ammo > 0 || bot.reserve > 0;
   const reloading = bot.reloadingUntil && now < bot.reloadingUntil;
   const readyAt = Math.max(bot.reactionUntil, bot.nextShotAt);
@@ -677,7 +679,7 @@ function botCombat(game, bot, enemy, now, dt) {
     const toZ = (enemy.z - bot.z) / (dist || 1);
     if (weapon.id === 'shotgun' && dist > 24) {
       // Av tüfeği ancak yakın mesafede etkili: doğrudan hedefe kapan.
-      tryMove(game, bot, toX, toZ, 4.8, dt);
+      tryMove(game, bot, toX, toZ, dist > 30 ? 6.8 : 6.0, dt);
     } else {
       let mx = -toZ * bot.strafeDir;
       let mz = toX * bot.strafeDir;

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { Game } from '../server/game.js';
 import { MATCH, PLAYER, VEHICLES, WORLD } from '../shared/config.js';
-import { ZONES, heightAt } from '../shared/map.js';
+import { ZONES, heightAt, isBlocked, queryObstacles, OBSTACLE_HASH, resolveObstacleCollisions } from '../shared/map.js';
 import { WEAPONS, damageAtRange, fireInterval, weaponFor } from '../shared/weapons.js';
 
 function closeTo(actual, expected, eps = 1e-9) {
@@ -709,4 +709,241 @@ test('Dayanıklılık: bilinmeyen mesajlar ve bozuk/eksik alanlar çökertmemeli
   assert.equal(game.clients.has(ws), false);
   assert.doesNotThrow(() => game.onMessage(ws, '{"t":"shoot"}'));
   assert.doesNotThrow(() => game.onMessage(ws, '{"t":"bilinmeyen-tip"}'));
+});
+
+// Açık, engelsiz bir kara noktası bulur (hareket testleri için).
+function findOpenSpot() {
+  for (let x = -300; x <= 300; x += 20) {
+    for (let z = -300; z <= 300; z += 20) {
+      const h = heightAt(x, z);
+      if (h < 3) continue;
+      let ok = true;
+      for (let dx = -9; dx <= 9 && ok; dx += 3) {
+        for (let dz = -9; dz <= 9 && ok; dz += 3) {
+          if (heightAt(x + dx, z + dz) < 1.5 || isBlocked(x + dx, z + dz, 1.2)) ok = false;
+        }
+      }
+      if (ok) return { x, z, h };
+    }
+  }
+  throw new Error('Açık nokta bulunamadı');
+}
+
+test('Anti-cheat: hareket bütçesi, süpürülmüş çarpışma, dikey sınır ve türetilmiş durum', { timeout: 5000 }, (t) => {
+  const game = newGame();
+  cleanup(t, game);
+  const ws = join(game, 'Hileci', 'blue', 'pistol');
+  removeBots(game);
+  const p = ws.player;
+  const spot = findOpenSpot();
+  standAt(p, spot.x, spot.z, spot.h);
+  p.lastInputAt = Date.now() - 50;
+  p.moveBudget = 2.0;
+
+  // 1) Büyük ışınlanma reddedilir ve konum düzeltmesi gönderilir.
+  ws.sent.length = 0;
+  game.onInput(p, { x: spot.x + 120, y: spot.h, z: spot.z, yaw: 0, pitch: 0 });
+  assert.equal(ws.messages('correct').length, 1, 'Işınlanma correct ile reddedilmeli');
+  assert.equal(p.x, spot.x);
+
+  // 2) Aynı zaman damgasıyla 40 küçük paket: toplam yer değiştirme bütçeyi aşamaz.
+  const realNow = Date.now;
+  const frozen = realNow();
+  Date.now = () => frozen;
+  let curX;
+  let accepted;
+  try {
+    p.moveBudget = 2.0;
+    p.lastInputAt = frozen;
+    ws.sent.length = 0;
+    curX = spot.x;
+    accepted = 0;
+    for (let i = 0; i < 40; i++) {
+      const nx = curX + 0.5;
+      game.onInput(p, { x: nx, y: spot.h, z: spot.z, yaw: 0, pitch: 0 });
+      if (p.x > curX + 0.01) {
+        accepted++;
+        curX = p.x;
+      }
+    }
+  } finally {
+    Date.now = realNow;
+  }
+  assert.ok(accepted <= 4, `Bütçe 2.0 iken en fazla 4 × 0.5 m kabul edilmeli (kabul: ${accepted})`);
+  assert.ok(p.x - spot.x <= 2.01, 'Toplam yer değiştirme hareket bütçesini aşmamalı');
+  assert.ok(ws.messages('correct').length >= 1, 'Bütçe aşımı correct üretmeli');
+
+  // 3) Dikey konum: anında +18 m yükselme kabul edilmez.
+  p.x = spot.x;
+  p.z = spot.z;
+  p.y = spot.h;
+  p.lastInputAt = Date.now() - 50;
+  p.moveBudget = 2.0;
+  game.onInput(p, {
+    x: spot.x, y: spot.h + 18, z: spot.z, yaw: 0, pitch: 0, moving: true, sprint: true,
+  });
+  const ground = heightAt(p.x, p.z);
+  assert.ok(p.y <= ground + 2.2 + 1e-6, `Yükselme sınırı aşıldı: ${p.y - ground}`);
+
+  // 4) moving/sprint istemci beyanından değil gerçek yer değiştirmeden türetilir.
+  p.lastInputAt = Date.now() - 50;
+  p.moveBudget = 1.0;
+  p.sprint = false;
+  const beforeX = p.x;
+  game.onInput(p, {
+    x: p.x + 0.8, y: ground, z: p.z, yaw: 0, pitch: 0, moving: false, sprint: true,
+  });
+  assert.ok(p.x > beforeX + 0.1, 'Küçük adım kabul edilmeli');
+  assert.equal(p.moving, true, 'Hareket eden oyuncu moving=false diyemez');
+  assert.ok(p.vx > 1, 'Hız sunucuda yer değiştirmeden hesaplanmalı');
+  // Durunca sprint düşer.
+  p.lastInputAt = Date.now() - 50;
+  p.moveBudget = 1.0;
+  game.onInput(p, { x: p.x, y: ground, z: p.z, yaw: 0, pitch: 0, moving: true, sprint: true });
+  assert.equal(p.moving, false);
+  assert.equal(p.sprint, false, 'Dururken sprint bayrağı temizlenmeli');
+
+  // 5) Engel içine itilen adım süpürülmüş çarpışmayla engel dışında kalır.
+  const near = queryObstacles(OBSTACLE_HASH, spot.x, spot.z, 40);
+  assert.ok(near.length > 0, 'Test bölgesinde en az bir engel bulunmalı');
+  const obstacle = near.find((o) => o.r >= 0.3);
+  p.x = obstacle.x - obstacle.r - PLAYER.radius - 0.25;
+  p.z = obstacle.z;
+  p.y = heightAt(p.x, p.z);
+  p.moveBudget = 5.0;
+  p.lastInputAt = Date.now() - 50;
+  game.onInput(p, {
+    x: obstacle.x + obstacle.r + 0.4, y: p.y, z: obstacle.z, yaw: 0, pitch: 0, sprint: true,
+  });
+  const after = resolveObstacleCollisions(p.x, p.z, PLAYER.radius);
+  assert.ok(Math.hypot(after.x - p.x, after.z - p.z) < 0.06, 'Oyuncu engel içinde kalmamalı');
+  assert.ok(
+    Math.hypot(p.x - obstacle.x, p.z - obstacle.z) >= obstacle.r + PLAYER.radius - 0.12,
+    'Süpürülmüş çarpışma engelin içinden geçirmemeli',
+  );
+
+  // 6) Aşırı büyük yaw/ry snapshot alanlarını bozmamalı.
+  p.lastInputAt = Date.now() - 50;
+  p.moveBudget = 1.0;
+  game.onInput(p, { x: p.x, y: p.y, z: p.z, yaw: 1e308, pitch: 0 });
+  assert.ok(Number.isFinite(p.yaw) && Math.abs(p.yaw) <= Math.PI + 1e-6);
+});
+
+test('Anti-cheat: tip bazlı oran sınırı, boyut sayacı ve maç sonu kilidi', { timeout: 5000 }, (t) => {
+  const game = newGame();
+  cleanup(t, game);
+  const ws = join(game, 'Sinirli', 'blue', 'pistol');
+  removeBots(game);
+  const p = ws.player;
+  const spot = findOpenSpot();
+  standAt(p, spot.x, spot.z, spot.h);
+
+  // Boyut aşımı oran sayacından sonra kontrol edilir: büyük çerçeve sayılır.
+  ws.rateWindowStart = 0;
+  ws.rateCount = 0;
+  game.onMessage(ws, `{"t":"ping","time":1}${' '.repeat(8200)}`);
+  assert.equal(ws.rateCount, 1, 'Aşırı büyük mesaj da oran bütçesini tüketmeli');
+
+  // input tipi saniyede 40 ile sınırlı.
+  ws.rateWindowStart = 0;
+  ws.rateCount = 0;
+  ws.typeCounts = {};
+  const yawBefore = p.yaw;
+  for (let i = 0; i < 60; i++) {
+    game.onMessage(ws, JSON.stringify({ t: 'input', x: p.x, y: p.y, z: p.z, yaw: yawBefore + i * 0.001, pitch: 0 }));
+  }
+  assert.equal(ws.typeCounts.input, 40, 'input tipi 40/sn ile sınırlanmalı');
+  assert.equal(ws.rateCount, 60);
+
+  // ping.time sayı değilse pong güvenli 0 döndürür (keyfi JSON geri yazılmaz).
+  ws.rateWindowStart = 0;
+  ws.typeCounts = {};
+  ws.sent.length = 0;
+  game.onMessage(ws, JSON.stringify({ t: 'ping', time: { a: 1 } }));
+  game.onMessage(ws, JSON.stringify({ t: 'ping', time: 5 }));
+  game.onMessage(ws, JSON.stringify({ t: 'ping', time: 6 }));
+  game.onMessage(ws, JSON.stringify({ t: 'ping', time: 7 }));
+  const pongs = ws.messages('pong');
+  assert.equal(pongs.length, 2, 'ping saniyede 2 ile sınırlı olmalı');
+  assert.equal(pongs[0].time, 0, 'Sayı olmayan ping.time 0 olmalı');
+  assert.equal(pongs[1].time, 5);
+
+  // Maç bittiğinde oyun mesajları işlenmez, sohbet çalışır.
+  game.match.over = true;
+  const xBefore = p.x;
+  p.lastInputAt = Date.now() - 50;
+  p.moveBudget = 2.0;
+  p.yaw = 0.25;
+  game.onMessage(ws, JSON.stringify({ t: 'input', x: p.x + 1, y: p.y, z: p.z, yaw: 0.9, pitch: 0 }));
+  assert.equal(p.yaw, 0.25, 'Maç bitti mesajı yaw değiştirmemeli');
+  ws.typeCounts = {};
+  ws.rateWindowStart = 0;
+  ws.sent.length = 0;
+  game.onMessage(ws, JSON.stringify({ t: 'chat', text: 'maç bitti' }));
+  assert.equal(ws.messages('chat').length, 1, 'Maç bitti ekranında sohbet çalışmaya devam etmeli');
+  assert.ok(game.clients.size >= 1);
+});
+
+test('Anti-cheat: araç hareket bütçesi, arazi kısıtı, sıfırlama bekleme süresi ve güvenli çıkış', { timeout: 5000 }, (t) => {
+  const game = newGame();
+  cleanup(t, game);
+  const ws = join(game, 'Surucu', 'blue', 'pistol');
+  removeBots(game);
+  const p = ws.player;
+  const spot = findOpenSpot();
+  standAt(p, spot.x, spot.z, spot.h);
+
+  const scooter = game.vehicles.find((v) => v.type === 'scooter' && !v.personal);
+  scooter.x = spot.x + 3;
+  scooter.z = spot.z;
+  scooter.y = heightAt(scooter.x, scooter.z) + 0.15;
+  scooter.driver = null;
+  game.onEnter(p, { vid: scooter.id });
+  assert.equal(p.inVehicle, scooter.id);
+  assert.equal(scooter.driver, p.id);
+
+  // 200 m'lik ışınlanma reddedilir.
+  scooter.lastUpdate = Date.now() - 100;
+  ws.sent.length = 0;
+  game.onVehicleState(p, { x: scooter.x + 200, z: scooter.z, ry: 0, speed: 10 });
+  assert.equal(ws.messages('vehCorrect').length, 1, 'Araç ışınlanması vehCorrect ile reddedilmeli');
+  assert.ok(Math.abs(scooter.x - (spot.x + 3)) < 0.01);
+
+  // Küçük ve tutarlı adım kabul edilir.
+  scooter.lastUpdate = Date.now() - 100;
+  game.onVehicleState(p, { x: scooter.x + 1.2, z: scooter.z, ry: 0, speed: 8 });
+  assert.ok(scooter.x > spot.x + 4, 'Küçük araç adımı kabul edilmeli');
+
+  // Scooter suya giremez.
+  scooter.x = 30;
+  scooter.z = 585;
+  scooter.y = 1;
+  scooter.lastUpdate = Date.now() - 100;
+  ws.sent.length = 0;
+  game.onVehicleState(p, { x: 30, z: 598, ry: 0, speed: 8 });
+  assert.equal(ws.messages('vehCorrect').length, 1, 'Scooter suya sokulamamalı');
+  assert.ok(scooter.z < 590);
+
+  // Sıfırlama bekleme süresi: 4 sn içinde ikinci sıfırlama yok sayılır.
+  scooter.lastResetAt = 0;
+  scooter.lastUpdate = Date.now() - 100;
+  game.onVehicleReset(p);
+  const resetAt = scooter.lastResetAt;
+  assert.ok(resetAt > 0, 'İlk sıfırlama uygulanmalı');
+  const rx = scooter.x;
+  const rz = scooter.z;
+  game.onVehicleReset(p);
+  assert.equal(scooter.lastResetAt, resetAt, 'Bekleme süresindeki sıfırlama yok sayılmalı');
+  assert.equal(scooter.x, rx);
+  assert.equal(scooter.z, rz);
+
+  // Çıkış: oyuncu engelin içinde kalmamalı.
+  scooter.x = spot.x + 2;
+  scooter.z = spot.z;
+  scooter.y = heightAt(scooter.x, scooter.z) + 0.15;
+  game.syncOccupant(p);
+  game.onExit(p);
+  assert.equal(p.inVehicle, null);
+  assert.equal(isBlocked(p.x, p.z, PLAYER.radius * 0.9), false, 'Çıkış noktası engel içinde olmamalı');
+  assert.ok(heightAt(p.x, p.z) > 0.5, 'Scooter çıkışı karada olmalı');
 });

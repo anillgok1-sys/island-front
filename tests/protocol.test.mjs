@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
@@ -258,6 +259,34 @@ test('WebSocket protokolü: katılım, hareket, ateş, şarjör, araç ve sohbet
   assert.equal(statusAfter.bots, 11);
   assert.equal(statusAfter.teams.blue, 6);
   assert.equal(statusAfter.teams.red, 6);
+  assert.ok(statusAfter.botTelemetry && statusAfter.botTelemetry.byTeam.red, 'Bot telemetrisi durum yanıtında olmalı');
+
+  // HTTP oran sınırı: tek kaynaktan saniyede 240 üstü istek 429 almalı.
+  // Tek sokette boru hattıyla gönderilir ki 320 istek aynı 1 sn penceresine düşsün.
+  const pipelined = await new Promise((resolve, reject) => {
+    const socket = net.connect(PORT, '127.0.0.1');
+    let data = '';
+    let sent = false;
+    socket.setTimeout(8000, () => socket.destroy(new Error('HTTP seli zaman aşımı')));
+    socket.on('connect', () => {
+      const req = `GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n`;
+      for (let i = 0; i < 320; i++) socket.write(req);
+      sent = true;
+    });
+    socket.on('data', (chunk) => {
+      data += chunk.toString();
+      if ((data.match(/HTTP\/1\.1 200/g) || []).length + (data.match(/HTTP\/1\.1 429/g) || []).length >= 320) {
+        socket.end();
+      }
+    });
+    socket.on('end', () => resolve(data));
+    socket.on('close', () => { if (sent) resolve(data); });
+    socket.on('error', reject);
+  });
+  const okCount = (pipelined.match(/HTTP\/1\.1 200/g) || []).length;
+  const limitedCount = (pipelined.match(/HTTP\/1\.1 429/g) || []).length;
+  assert.ok(limitedCount > 0, `HTTP seli 429 ile sınırlanmalı (200: ${okCount}, 429: ${limitedCount})`);
+  assert.ok(okCount > 0 && okCount <= 300, `Pencere içinde en fazla ~240 + pay kabul edilmeli (200: ${okCount})`);
 });
 
 class FakeWS extends EventEmitter {
