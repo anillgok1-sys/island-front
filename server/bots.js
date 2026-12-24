@@ -44,11 +44,28 @@ export function pickBotName(game) {
 }
 
 function roleForNewBot(game, team) {
-  let count = 0;
+  // Mevcut takımda ROLE_PATTERN oranına göre en eksik rolü seç (tahliye sonrası rol kaymasını önler).
+  const have = { lmg: 0, pistol: 0, shotgun: 0, sniper: 0 };
+  let total = 0;
   for (const p of game.players.values()) {
-    if (p.bot && p.team === team) count++;
+    if (p.bot && p.team === team) {
+      total++;
+      const r = p.roleWeapon || p.weapon;
+      if (have[r] !== undefined) have[r]++;
+    }
   }
-  return ROLE_PATTERN[count % ROLE_PATTERN.length];
+  const target = { lmg: 0, pistol: 0, shotgun: 0, sniper: 0 };
+  for (let i = 0; i <= total; i++) target[ROLE_PATTERN[i % ROLE_PATTERN.length]]++;
+  let best = ROLE_PATTERN[total % ROLE_PATTERN.length];
+  let bestDeficit = -Infinity;
+  for (const r of ['lmg', 'pistol', 'shotgun', 'sniper']) {
+    const deficit = target[r] - have[r];
+    if (deficit > bestDeficit) {
+      bestDeficit = deficit;
+      best = r;
+    }
+  }
+  return best;
 }
 
 // Takımdaki kalan botlara ROLE_PATTERN sırasına göre rol dağıtır; böylece bot
@@ -686,14 +703,14 @@ function botDrive(game, bot, now, dt) {
 
 // --- Çatışma --------------------------------------------------------------
 
-// Hitscan silahlarda gecikme telafisi yoktur; nişan doğrudan hedefe verilir.
+// Hitscan silahlarda gecikme telafisi yoktur; nişan gövde merkezine verilir (kafa lazeri değil).
 function aimDir(game, bot, enemy, weapon, extraError) {
   const eye = game.eyePos(bot);
   const target = game.eyePos(enemy);
   const dist = Math.hypot(enemy.x - bot.x, enemy.z - bot.z);
-  const aim = normalize(target.x - eye.x, target.y - eye.y - 0.12, target.z - eye.z);
-  const error = (weapon.id === 'sniper' ? 0.0012 : weapon.id === 'shotgun' ? 0.014 : 0.007)
-    + dist * 0.00005 + extraError;
+  const aim = normalize(target.x - eye.x, target.y - eye.y - 0.52, target.z - eye.z);
+  const error = (weapon.id === 'sniper' ? 0.008 : weapon.id === 'shotgun' ? 0.018 : 0.014)
+    + dist * 0.00008 + extraError;
   const dir = coneDirection(aim, error);
   bot.yaw = Math.atan2(-dir.x, -dir.z);
   bot.pitch = Math.asin(Math.max(-1, Math.min(1, dir.y)));
@@ -878,8 +895,11 @@ function botWalkObjective(game, bot, weapon, now, dt) {
           bot.driveRefZ = v.z;
           bot.driveStuckCount = 0;
           if (bot.telemetry) bot.telemetry.vehicleRides++;
-          bot.goal = null;
-          bot.objectiveUntil = 0;
+          // Scooter hedeflerini silme (aksi halde botDrive bir sonraki tick'te !bot.goal görüp 60ms içinde indirir).
+          if (v.type === 'boat') {
+            bot.goal = null;
+            bot.objectiveUntil = 0;
+          }
           return;
         }
         bot.transport = null;

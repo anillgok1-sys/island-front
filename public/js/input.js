@@ -32,6 +32,7 @@ export class Input {
     this.right = false;
     this.leftJust = false;
     this.locked = false;
+    this.ignoreLookUntil = 0;
     // Pointer lock alınamadığında (tarayıcı reddi / dokunmatik) fare-dokunmatik
     // bakışını yine de çalıştırır. Oyunu duraklatma anlamına gelmez.
     this.fallbackLook = false;
@@ -57,8 +58,12 @@ export class Input {
     document.addEventListener('mousemove', (e) => {
       if (!this.locked && !this.fallbackLook) return;
       if (this.fallbackLook && !this.locked && !this.enabled) return;
-      this.mouseDX += e.movementX || 0;
-      this.mouseDY += e.movementY || 0;
+      if (performance.now() < this.ignoreLookUntil) return;
+      // Tarayıcı pointer-lock sıçramalarını kırp (+35° gökyüzüne fırlamayı önler).
+      const dx = Math.max(-140, Math.min(140, e.movementX || 0));
+      const dy = Math.max(-140, Math.min(140, e.movementY || 0));
+      this.mouseDX += dx;
+      this.mouseDY += dy;
     });
 
     document.addEventListener('mousedown', (e) => {
@@ -92,7 +97,13 @@ export class Input {
       const locked = document.pointerLockElement === this.canvas;
       if (locked === this.locked) return;
       this.locked = locked;
-      if (locked) this.fallbackLook = false;
+      if (locked) {
+        this.fallbackLook = false;
+        // Pointer lock geçişinde tarayıcının gönderdiği ilk büyük fare sıçramasını yoksay.
+        this.ignoreLookUntil = performance.now() + 90;
+        this.mouseDX = 0;
+        this.mouseDY = 0;
+      }
       if (!locked) {
         this.left = false;
         this.right = false;

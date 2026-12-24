@@ -193,7 +193,7 @@ export class WeaponSystem {
     this.lastShot = 0;
 
     this.flash = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: flashTexture(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
+      map: flashTexture(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: true,
     }));
     this.flash.scale.set(0.55, 0.55, 1);
     this.flash.visible = false;
@@ -287,8 +287,11 @@ export class WeaponSystem {
       return list[0];
     }
     this.recoil = Math.min(1.5, this.recoil + w.recoil * 7);
-    const muzzle = this.muzzleWorld();
-    this.showFlash(muzzle);
+    // 3. şahıs / dürbünde gizli 1. şahıs namlusunu kullanma (kamera önünde dev beyaz top oluşmasın).
+    const muzzle = this.root.visible && !this.scoped
+      ? this.muzzleWorld()
+      : new THREE.Vector3(origin.x + dir.x * 0.75, origin.y + dir.y * 0.75 - 0.14, origin.z + dir.z * 0.75);
+    if (!this.scoped) this.showFlash(muzzle);
     const list = Array.isArray(hitPoints) ? hitPoints : [hitPoints || { point: this.traceVisual(origin, dir, w.range), type: hitType }];
     for (const item of list) {
       const end = item && item.isVector3 ? item : (item && item.point ? item.point : this.traceVisual(origin, dir, w.range));
@@ -327,7 +330,7 @@ export class WeaponSystem {
     this.flash.position.copy(pos);
     this.flash.material.opacity = 1;
     this.flash.material.rotation = Math.random() * Math.PI;
-    const s = 0.35 + Math.random() * 0.3;
+    const s = 0.22 + Math.random() * 0.14;
     this.flash.scale.set(s, s, 1);
     this.flash.visible = true;
     this.flashLife = 0.055;

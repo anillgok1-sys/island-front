@@ -12,7 +12,7 @@ import {
 import { botTick, createBotPlayer, resetBot, redistributeBotRoles } from './bots.js';
 
 const MAX_TEAM = 12;
-const TARGET_TEAM = 6;
+const TARGET_TEAM = 10;
 const MAX_PLAYERS = 28;
 const MAX_MSG = 8192;
 
@@ -471,9 +471,30 @@ export class Game {
     return false;
   }
 
+  isSpotValidForSpawn(team, x, z, minEnemyDist = 44) {
+    if (Math.abs(x) > 700 || Math.abs(z) > 700) return null;
+    const h = heightAt(x, z);
+    if (h < 1.4 || h > 45) return null;
+    if (slopeAt(x, z) > 0.45) return null;
+    if (isBlocked(x, z, 1.2)) return null;
+    if (this.isEnemyPlayerNear(team, x, z, minEnemyDist)) return null;
+    for (const zs of this.zones) {
+      if (zs.owner && zs.owner !== team) {
+        const zd = this.zoneDef(zs.id);
+        if (zd && dist2d(x, z, zd.x, zd.z) < zd.captureRadius + 16) return null;
+      }
+    }
+    return h;
+  }
+
   chooseSpawn(team, preferredZoneId = null) {
     const owned = this.zones.filter((z) => z.owner === team).map((z) => this.zoneDef(z.id));
     const fallback = this.zoneDef(team === 'red' ? 'red_hq' : 'blue_hq');
+
+    const enemies = [];
+    for (const other of this.players.values()) {
+      if (other.alive && other.team !== team) enemies.push(other);
+    }
 
     let base = null;
     if (preferredZoneId) {
@@ -483,8 +504,27 @@ export class Game {
       } else {
         base = owned.find((z) => z.id === fallback.id) || owned[0] || fallback;
       }
+    } else if (owned.length) {
+      // Cepheye/düşmana en yakın dost üssü seç (boş arka HQ'ya atma).
+      let bestBase = owned[0];
+      let bestScore = Infinity;
+      for (const z of owned) {
+        let d = dist2d(z.x, z.z, 0, 0);
+        if (enemies.length) {
+          d = Infinity;
+          for (const e of enemies) {
+            const de = dist2d(z.x, z.z, e.x, e.z);
+            if (de < d) d = de;
+          }
+        }
+        if (d < bestScore) {
+          bestScore = d;
+          bestBase = z;
+        }
+      }
+      base = bestBase;
     } else {
-      base = owned.length ? owned[Math.floor(Math.random() * owned.length)] : fallback;
+      base = fallback;
     }
 
     // Belirli bir bölge seçilmişse doğrudan o bölgenin güvenli çevresinde doğ.
@@ -494,8 +534,7 @@ export class Game {
       for (let i = 0; i < 20; i++) {
         const candidate = spawnAround(base);
         let minEnemyDist = 9999;
-        for (const other of this.players.values()) {
-          if (!other.alive || other.team === team) continue;
+        for (const other of enemies) {
           const d = dist2d(candidate.x, candidate.z, other.x, other.z);
           if (d < minEnemyDist) minEnemyDist = d;
         }
@@ -508,33 +547,49 @@ export class Game {
       return { ...(bestSpot || spawnAround(base)), zoneId: base.id };
     }
 
-    if (Math.random() < 0.3) {
-      for (let i = 0; i < 45; i++) {
-        const a = Math.random() * Math.PI * 2;
-        const r = 18 + Math.random() * 320;
-        const x = base.x + Math.cos(a) * r;
-        const z = base.z + Math.sin(a) * r;
-        if (Math.abs(x) > 720 || Math.abs(z) > 720) continue;
-        const h = heightAt(x, z);
-        if (h < 1.2 || h > 45) continue;
-        if (slopeAt(x, z) > 0.45) continue;
-        if (isBlocked(x, z, 1.2)) continue;
-        let enemyNear = this.isEnemyPlayerNear(team, x, z, 24);
-        if (!enemyNear) {
-          for (const zs of this.zones) {
-            if (zs.owner !== team) {
-              const zd = this.zoneDef(zs.id);
-              if (zd && dist2d(x, z, zd.x, zd.z) < zd.captureRadius + 14) {
-                enemyNear = true;
-                break;
-              }
-            }
-          }
+    // Cephe yakını taktik doğuş: düşmanlara 58–120m güvenli çatışma mesafesinde,
+    // kendi üssü yönünde konumlan ki oyuncu dakikalarca boş koşmasın.
+    if (enemies.length) {
+      let anchor = enemies[0];
+      let bestD = dist2d(base.x, base.z, anchor.x, anchor.z);
+      for (let i = 1; i < enemies.length; i++) {
+        const d = dist2d(base.x, base.z, enemies[i].x, enemies[i].z);
+        if (d < bestD) {
+          bestD = d;
+          anchor = enemies[i];
         }
-        if (enemyNear) continue;
-        return { x, y: h + 0.1, z, zoneId: base.id };
+      }
+      const backAngle = Math.atan2(base.z - anchor.z, base.x - anchor.x);
+      let fallbackSpot = null;
+      for (let i = 0; i < 40; i++) {
+        const spread = (Math.random() - 0.5) * 1.5;
+        const dist = 75 + Math.random() * 60;
+        const x = anchor.x + Math.cos(backAngle + spread) * dist;
+        const z = anchor.z + Math.sin(backAngle + spread) * dist;
+        const h = this.isSpotValidForSpawn(team, x, z, 65);
+        if (h === null) continue;
+        const spot = { x, y: h + 0.1, z, zoneId: base.id, faceX: anchor.x, faceZ: anchor.z };
+        // Mümkünse doğrudan düşman görüş hattı dışındaki (siper arkası) noktayı seç.
+        const hasLos = lineOfSight(x, h + 1.5, z, anchor.x, anchor.y + 1.5, anchor.z);
+        if (!hasLos) return spot;
+        if (!fallbackSpot) fallbackSpot = spot;
+      }
+      if (fallbackSpot) return fallbackSpot;
+    } else {
+      // Maç başlangıcı: HQ'dan merkeze (0,0) doğru ileri konuşlanma (merkezden 110–210m).
+      const fromCenter = Math.atan2(base.z, base.x);
+      for (let i = 0; i < 36; i++) {
+        const spread = (Math.random() - 0.5) * 1.1;
+        const dist = 110 + Math.random() * 100;
+        const x = Math.cos(fromCenter + spread) * dist;
+        const z = Math.sin(fromCenter + spread) * dist;
+        const h = this.isSpotValidForSpawn(team, x, z, 45);
+        if (h !== null) {
+          return { x, y: h + 0.1, z, zoneId: base.id, faceX: 0, faceZ: 0 };
+        }
       }
     }
+
     for (let i = 0; i < 12; i++) {
       const candidate = spawnAround(base);
       if (!this.isEnemyPlayerNear(team, candidate.x, candidate.z, 18)) {
@@ -627,7 +682,9 @@ export class Game {
     p.vy = 0;
     p.vz = 0;
     p.airVy = 0;
-    p.yaw = Math.atan2(-spawn.x, -spawn.z);
+    const faceX = typeof spawn.faceX === 'number' ? spawn.faceX : 0;
+    const faceZ = typeof spawn.faceZ === 'number' ? spawn.faceZ : 0;
+    p.yaw = Math.atan2(-(faceX - spawn.x), -(faceZ - spawn.z));
     p.pitch = 0;
     p.aim = false;
     p.aimSince = 0;
@@ -656,6 +713,7 @@ export class Game {
         initial,
         zoneId: p.spawnZoneId,
         pos: { x: p.x, y: p.y, z: p.z },
+        yaw: p.yaw,
         you: this.selfSnapshot(p),
         match: this.matchSnapshot(),
         vehicles: this.vehiclesSnapshot(),
@@ -1611,13 +1669,16 @@ export class Game {
 
   ensureBots() {
     for (const team of ['red', 'blue']) {
+      let evicted = false;
       let members = [...this.players.values()].filter((p) => p.team === team);
       while (members.length > TARGET_TEAM) {
         const bot = members.find((p) => p.bot);
         if (!bot) break;
         this.removePlayer(bot.id, false, true);
+        evicted = true;
         members = [...this.players.values()].filter((p) => p.team === team);
       }
+      if (evicted) redistributeBotRoles(this, team);
       let need = TARGET_TEAM - members.length;
       while (need > 0 && this.players.size < MAX_PLAYERS) {
         this.addBot(team);
@@ -1665,6 +1726,9 @@ export class Game {
     const now = Date.now();
     const dt = Math.min(0.25, (now - this.lastTick) / 1000);
     this.lastTick = now;
+
+    // Odada hiç insan oyuncu yoksa bot/bölge simülasyonunu duraklat (boşta CPU yakma).
+    if (this.humanCount() === 0) return;
 
     if (!this.match.over && now >= this.match.end) {
       const winner = this.scores.red === this.scores.blue ? null : this.scores.red > this.scores.blue ? 'red' : 'blue';
@@ -1769,6 +1833,7 @@ export class Game {
       passenger: v.passenger,
       passenger2: v.passenger2 || null,
       personal: !!v.personal,
+      ownerId: v.ownerId || null,
     };
   }
 

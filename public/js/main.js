@@ -701,7 +701,7 @@ export class Game {
     if (this.pendingSpawn) {
       const spawn = this.pendingSpawn;
       this.localPos.set(spawn.pos.x, spawn.pos.y, spawn.pos.z);
-      this.yaw = Math.atan2(-spawn.pos.x, -spawn.pos.z);
+      this.yaw = typeof spawn.yaw === 'number' ? spawn.yaw : Math.atan2(-spawn.pos.x, -spawn.pos.z);
       this.you = spawn.you;
       this.alive = !!spawn.you.alive;
       this.weaponId = spawn.you.weapon || this.weaponId;
@@ -783,7 +783,7 @@ export class Game {
     }
 
     this.localPos.set(m.pos.x, m.pos.y, m.pos.z);
-    this.yaw = Math.atan2(-m.pos.x, -m.pos.z);
+    this.yaw = typeof m.yaw === 'number' ? m.yaw : Math.atan2(-m.pos.x, -m.pos.z);
     this.onGround = false;
     this.swimming = false;
     this.crouching = false;
@@ -944,7 +944,7 @@ export class Game {
 
   onEntered(m) {
     const v = m.vehicle;
-    this.vehicles.sync([v]);
+    this.vehicles.upsert(v);
     this.inVehicle = v.id;
     this.seat = m.seat;
     if (this.you) {
@@ -952,7 +952,8 @@ export class Game {
       this.you.seat = m.seat;
     }
     this.localPos.set(v.x, v.y, v.z);
-    this.yaw = v.ry;
+    // Araçlar +Z yönüne (ry=0 -> +Z), Three.js kamerası -Z yönüne bakar: 1. şahıs sürücü bakışı ry + PI.
+    this.yaw = v.ry + Math.PI;
     this.pitch = 0;
     this.velocity.set(0, 0, 0);
     this.autoRun = false;
@@ -987,7 +988,7 @@ export class Game {
       this.you.inVeh = null;
       this.you.seat = null;
     }
-    if (m.vehicle) this.vehicles.sync([m.vehicle]);
+    if (m.vehicle) this.vehicles.upsert(m.vehicle);
     this.audio.ui();
   }
 
@@ -1019,16 +1020,16 @@ export class Game {
   onVehCorrect(m) {
     const v = m.vehicle;
     if (!v) return;
-    this.vehicles.sync([v]);
+    this.vehicles.upsert(v);
     this.vehicles.snapTo(v);
     if (this.inVehicle === v.id) {
       this.localPos.set(v.x, v.y, v.z);
-      if (this.seat === 0) this.yaw = v.ry;
+      if (this.seat === 0) this.yaw = v.ry + Math.PI;
     }
   }
 
   onVehState(m) {
-    if (m.vehicle) this.vehicles.sync([m.vehicle]);
+    if (m.vehicle) this.vehicles.upsert(m.vehicle);
   }
 
   onReloading(m) {
@@ -1348,7 +1349,7 @@ export class Game {
       this.audio.ui();
       return;
     }
-    const near = this.vehicles.nearest(this.localPos.x, this.localPos.z);
+    const near = this.vehicles.nearest(this.localPos.x, this.localPos.z, false, this.localId);
     if (!near) return;
     this.net.send({ t: 'enter', vid: near.id });
     this.audio.ui();
@@ -1519,7 +1520,7 @@ export class Game {
     if (!this.inVehicle) return;
     if (this.seat === 0) {
       this.localPos.set(state.x, state.y, state.z);
-      if (!this.thirdPerson) this.yaw = state.yaw;
+      if (!this.thirdPerson) this.yaw = state.yaw + Math.PI;
       const model = this.vehicles.get(this.inVehicle);
       this.moving = !!model && Math.abs(model.speed) > 0.5;
       this.sprinting = false;
@@ -1542,9 +1543,9 @@ export class Game {
   updateWeaponState(dt, mouse) {
     if (!this.you) return;
     const weapon = weaponFor(this.weaponId);
-    const canAim = this.alive && !(this.inVehicle && this.seat === 0);
+    const canAim = this.alive && !weapon.melee && !(this.inVehicle && this.seat === 0);
     const wantAim = this.input.right && canAim;
-    const wantScope = wantAim && weapon.scope;
+    const wantScope = wantAim && weapon.scope && !this.you.reloading;
     const prevAim = this.aiming;
     this.aiming = wantAim;
     // Etkin nişan (dağılımı gerçekten daraltan) sabit durma süresi ister; sunucu
@@ -1609,6 +1610,23 @@ export class Game {
     this.camera.getWorldDirection(_shootDir);
     const eyeHeight = this.crouching ? 1.12 : PLAYER.eyeHeight;
     _shootOrigin.set(this.localPos.x, this.localPos.y + eyeHeight, this.localPos.z);
+    // 3. şahıs omuz üstü kamerada paralaksı gider: kameradan nişangah noktasına ışın atıp
+    // atış vektörünü göz konumundan o hedef noktasına yakınsa.
+    if (this.thirdPerson && !this.scoped && !this.inVehicle) {
+      const aimHit = this.traceLocalShot(
+        this.camera.position,
+        _shootDir,
+        weapon.range,
+        weapon.melee ? 0.36 : 0,
+      );
+      if (aimHit && aimHit.point) {
+        const dx = aimHit.point.x - _shootOrigin.x;
+        const dy = aimHit.point.y - _shootOrigin.y;
+        const dz = aimHit.point.z - _shootOrigin.z;
+        const len = Math.hypot(dx, dy, dz);
+        if (len > 0.35) _shootDir.set(dx / len, dy / len, dz / len);
+      }
+    }
     this.net.send({ t: 'shoot', dx: _shootDir.x, dy: _shootDir.y, dz: _shootDir.z });
 
     const spread = this.computeSpread();
@@ -1850,7 +1868,7 @@ export class Game {
     this.vehiclePromptTimer -= dt;
     if (this.vehiclePromptTimer > 0 && this.vehiclePrompt !== undefined) return;
     this.vehiclePromptTimer = 0.1;
-    const near = this.vehicles.nearest(this.localPos.x, this.localPos.z);
+    const near = this.vehicles.nearest(this.localPos.x, this.localPos.z, false, this.localId);
     if (!near) {
       this.vehiclePrompt = null;
       return;

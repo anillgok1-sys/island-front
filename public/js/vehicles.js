@@ -267,6 +267,8 @@ export class VehicleSystem {
       driver: v.driver,
       passenger: v.passenger,
       passenger2: v.passenger2 || null,
+      personal: !!v.personal,
+      ownerId: v.ownerId || null,
       seatY: v.y,
       shadowOn: true,
       // Simülasyon durumları
@@ -284,24 +286,34 @@ export class VehicleSystem {
     return model;
   }
 
+  // Tekil araç olaylarında (vehState/entered/exited/vehCorrect) diğer tüm araçları
+  // silmeden yalnızca ilgili aracı günceller.
+  upsert(v) {
+    if (!v || !v.id) return null;
+    let m = this.models.get(v.id);
+    if (!m) m = this.create(v);
+    m.target.x = v.x;
+    m.target.y = v.y;
+    m.target.z = v.z;
+    m.target.ry = v.ry;
+    m.target.rx = v.rx;
+    m.target.rz = v.rz;
+    m.driver = v.driver;
+    m.passenger = v.passenger;
+    m.passenger2 = v.passenger2 || null;
+    m.personal = !!v.personal;
+    m.ownerId = v.ownerId || null;
+    if (m.id !== this.controlledId) {
+      m.speed = v.speed || 0;
+    }
+    return m;
+  }
+
   sync(list) {
     const seen = new Set();
     for (const v of list) {
       seen.add(v.id);
-      let m = this.models.get(v.id);
-      if (!m) m = this.create(v);
-      m.target.x = v.x;
-      m.target.y = v.y;
-      m.target.z = v.z;
-      m.target.ry = v.ry;
-      m.target.rx = v.rx;
-      m.target.rz = v.rz;
-      m.driver = v.driver;
-      m.passenger = v.passenger;
-      m.passenger2 = v.passenger2 || null;
-      if (m.id !== this.controlledId) {
-        m.speed = v.speed || 0;
-      }
+      this.upsert(v);
     }
     for (const [id, m] of this.models) {
       if (!seen.has(id)) {
@@ -365,11 +377,12 @@ export class VehicleSystem {
     this.audio.stopEngine();
   }
 
-  nearest(x, z, includeFull = false) {
+  nearest(x, z, includeFull = false, localPlayerId = null) {
     let best = null;
     let bestD = 1e9;
     for (const m of this.models.values()) {
       const cfg = VEHICLES[m.type];
+      if (m.personal && m.ownerId && localPlayerId && m.ownerId !== localPlayerId) continue;
       const full = m.type === 'scooter'
         ? !!m.driver
         : !!(m.driver && m.passenger && m.passenger2);
@@ -601,8 +614,8 @@ export class VehicleSystem {
         const dx = m.group.position.x - camPos.x;
         const dz = m.group.position.z - camPos.z;
         const d2 = dx * dx + dz * dz;
-        // 320m dışındaki araçları gizle; 90m dışındakilerin gölgesini kapat (gölge kamerası zaten 85m).
-        m.group.visible = d2 < 320 * 320;
+        // 650m dışındaki araçları gizle (keskin nişancı menziliyle uyumlu); 90m dışındakilerin gölgesini kapat.
+        m.group.visible = d2 < 650 * 650;
         const wantShadow = d2 < 90 * 90;
         if (m.shadowOn !== wantShadow) {
           m.shadowOn = wantShadow;

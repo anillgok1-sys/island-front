@@ -53,6 +53,7 @@ export class Net {
       ws.addEventListener('open', () => {
         if (this.ws !== ws) return;
         this.connected = true;
+        this.reconnectAttempts = 0;
         clearTimeout(timeout);
         if (!settled) {
           settled = true;
@@ -174,6 +175,7 @@ export class Net {
   close() {
     this.intentional = true;
     this.reconnecting = false;
+    this.reconnectAttempts = 0;
     this.joinPayload = null;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);

@@ -562,7 +562,7 @@ body {
   color: var(--muted);
 }
 
-.wc-stat span { width: 30px; }
+.wc-stat span { width: 44px; flex: 0 0 auto; }
 
 .wc-stat i {
   flex: 1;
@@ -878,8 +878,8 @@ body {
 
 .killfeed {
   position: absolute;
-  top: 132px;
-  left: 18px;
+  top: 184px;
+  left: 14px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1373,12 +1373,13 @@ body {
   top: 50%;
   transform: translate(-50%, -50%);
   width: 620px;
-  max-height: 80vh;
-  overflow: hidden;
+  max-height: 86vh;
+  overflow-y: auto;
+  z-index: 55;
   background: rgba(7, 12, 15, 0.94);
   border: 1px solid var(--line-strong);
   box-shadow: var(--shadow);
-  padding: 18px 20px;
+  padding: 14px 18px;
 }
 
 .sb-head {
@@ -1422,8 +1423,8 @@ body {
 .sb-row {
   display: grid;
   grid-template-columns: 1fr 70px 42px 42px 34px;
-  padding: 4px 6px;
-  font-size: 10px;
+  padding: 3px 6px;
+  font-size: 9.5px;
   color: #b9c5cb;
   text-align: right;
   border-bottom: 1px solid rgba(255, 255, 255, 0.03);
@@ -1772,7 +1773,13 @@ body {
   opacity: 0;
   pointer-events: none;
   transition: all 0.25s;
-  z-index: 60;
+  z-index: 35;
+}
+
+body.scoped .vehicle-prompt,
+body.scoped .capture-panel,
+body.scoped .toast {
+  display: none !important;
 }
 
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }

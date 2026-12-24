@@ -345,6 +345,11 @@ export class HUD {
     this.el.play.addEventListener('click', () => {
       const name = this.el.name.value.trim() || 'Asker';
       localStorage.setItem('islandfront.name', name);
+      // Doğma ekranındaki varsayılan silahı oyuncunun seçtiği ana silahla eşitle.
+      this.respawnWeapon = this.selectedWeapon;
+      this.el.respawnWeapons?.querySelectorAll('.weapon-card').forEach((c) => {
+        c.classList.toggle('selected', c.dataset.weapon === this.respawnWeapon);
+      });
       this.el.play.disabled = true;
       this.el.menuError.textContent = '';
       this.cb.onPlay?.({ name, team: this.selectedTeam, weapon: this.selectedWeapon });
@@ -869,6 +874,7 @@ export class HUD {
 
     // Dürbün
     this.el.scope.classList.toggle('hidden', !state.scoped);
+    document.body.classList.toggle('scoped', !!state.scoped);
 
     // Minimap ve Taktik Harita
     const minimapInterval = this.settings.quality === 'lowest' ? 180 : this.settings.quality === 'low' ? 140 : 110;
@@ -1415,9 +1421,14 @@ export class HUD {
     const current = this.zones.find((z) => z.id === this.selectedSpawnZone && z.owner === team);
     if (current) return current;
     const owned = this.zones.filter((z) => z.owner === team);
-    const safe = owned.find((z) => !z.contested && !(z.enemyNear && z.enemyNear[team]));
+    // Merkeze/cepheye en yakın dost üssü varsayılan seç (HQ'dan boş koşmayı önler).
+    const frontline = [...owned]
+      .sort((a, b) => Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z));
+    const safeFront = frontline.find((z) => z.id !== hqId && !z.contested)
+      || frontline.find((z) => z.id !== hqId)
+      || frontline[0];
     const fallback = owned.find((z) => z.id === hqId) || owned[0] || this.zones.find((z) => z.id === hqId) || this.zones[0];
-    const chosen = safe || fallback;
+    const chosen = safeFront || fallback;
     this.selectedSpawnZone = chosen ? chosen.id : hqId;
     return chosen;
   }

@@ -601,8 +601,13 @@ export function raySphere(ox, oy, oz, dx, dy, dz, cx, cy, cz, radius, maxDist) {
   const r2 = radius * radius;
   if (d2 > r2) return null;
   const thc = Math.sqrt(r2 - d2);
-  const t = tca - thc;
-  if (t < 0 || t > maxDist) return null;
+  let t = tca - thc;
+  // Başlangıç noktası kürenin içindeyse (yakın dövüş / bitişik atış) teması sıfır mesafeden say.
+  if (t < 0) {
+    if (tca + thc < 0) return null;
+    t = 0;
+  }
+  if (t > maxDist) return null;
   return t;
 }
 

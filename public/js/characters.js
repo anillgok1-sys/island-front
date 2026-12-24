@@ -764,7 +764,7 @@ export class CharacterManager {
         const dx = p.x - camPos.x;
         const dz = p.z - camPos.z;
         const d2 = dx * dx + dz * dz;
-        if (d2 > 380 * 380) {
+        if (d2 > 680 * 680) {
           ch.root.visible = false;
           continue;
         }

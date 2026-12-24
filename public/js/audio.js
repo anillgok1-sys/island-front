@@ -83,8 +83,9 @@ export class AudioSystem {
   }
 
   shot(type, distance = 0) {
-    if (!this.ctx) return;
-    const vol = Math.max(0.05, 1 - distance / 260);
+    if (!this.ctx || this.muted || distance >= 260) return;
+    const vol = Math.max(0, 1 - distance / 260);
+    if (vol <= 0.01) return;
     if (type === 'pistol') {
       this.noiseBurst(0.09, 0.32 * vol, 'bandpass', 1500, 0.8);
       this.tone(150, 0.08, 0.16 * vol, 'square', 60);
