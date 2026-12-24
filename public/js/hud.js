@@ -163,6 +163,7 @@ export class HUD {
       capNote: $('capNote'),
       crosshair: $('crosshair'),
       hitmarker: $('hitmarker'),
+      worldHitTags: $('worldHitTags'),
       hitText: $('hitText'),
       scope: $('scope'),
       scopeReadout: $('scopeReadout'),
@@ -237,6 +238,16 @@ export class HUD {
     if (savedName) this.el.name.value = savedName;
     this.buildMenu();
     this.buildHotbar();
+    this.buildWorldHitTagPool();
+    this.buildDamageDirPool();
+    this._viewW = window.innerWidth;
+    this._viewH = window.innerHeight;
+    this._dmgRadius = Math.round(clamp(Math.min(this._viewW, this._viewH) * 0.24, 105, 190));
+    window.addEventListener('resize', () => {
+      this._viewW = window.innerWidth;
+      this._viewH = window.innerHeight;
+      this._dmgRadius = Math.round(clamp(Math.min(this._viewW, this._viewH) * 0.24, 105, 190));
+    });
     this.bind();
     this.syncSettingsUI();
     this.el.weaponGrid.innerHTML = WEAPON_ORDER.map((id) => weaponCard(id, id === this.selectedWeapon)).join('');
@@ -319,7 +330,11 @@ export class HUD {
       slot.dataset.slotKey = def.slotKey;
       slot.innerHTML = `
         <div class="wh-top"><span class="wh-key">${def.num}</span><span class="wh-ammo">${def.ammo}</span></div>
-        <div class="wh-name">${def.label}</div>`;
+        <div class="wh-name">${def.label}</div>
+        <svg class="wh-reload-ring" viewBox="0 0 36 36" aria-hidden="true">
+          <circle class="wh-rr-bg" cx="18" cy="18" r="14"></circle>
+          <circle class="wh-rr-fg" cx="18" cy="18" r="14"></circle>
+        </svg>`;
       slot.addEventListener('click', () => {
         if (def.slotKey === 'knife') {
           this.cb.onSwitchWeapon?.('knife');
@@ -333,8 +348,86 @@ export class HUD {
         root: slot,
         ammoEl: slot.querySelector('.wh-ammo'),
         nameEl: slot.querySelector('.wh-name'),
+        ringFg: slot.querySelector('.wh-rr-fg'),
+        lastOffset: '',
+        reloading: false,
       });
     }
+  }
+
+  buildWorldHitTagPool() {
+    this.hitTagPool = [];
+    this._hitTagCount = 0;
+    const container = this.el.worldHitTags;
+    if (!container) return;
+    container.innerHTML = '';
+    for (let i = 0; i < 24; i++) {
+      const el = document.createElement('div');
+      el.className = 'wht';
+      el.innerHTML = '<i></i><i></i><i></i><i></i>';
+      container.appendChild(el);
+      this.hitTagPool.push({
+        el,
+        active: false,
+        visible: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        age: 0,
+        max: 1.2,
+      });
+    }
+  }
+
+  buildDamageDirPool() {
+    this.dmgDirPool = [];
+    const container = this.el.damageDirs;
+    if (!container) return;
+    container.innerHTML = '';
+    for (let i = 0; i < 8; i++) {
+      const el = document.createElement('div');
+      el.className = 'dmg-dir';
+      el.innerHTML = '<svg viewBox="0 0 96 44" aria-hidden="true"><path d="M12 34 Q48 12 84 34" fill="none" stroke="rgba(255,59,48,0.88)" stroke-width="4" stroke-linecap="round"/><path d="M48 4 L60 22 L48 17 L36 22 Z" fill="#ff3b30"/></svg>';
+      container.appendChild(el);
+      this.dmgDirPool.push({
+        el,
+        active: false,
+        age: 0,
+        max: 1.2,
+        hasWorld: false,
+        ux: 0,
+        uz: 0,
+        fallbackAngle: 0,
+        scale: 1,
+      });
+    }
+  }
+
+  clearCombatOverlays() {
+    if (this.hitTagPool) {
+      for (let i = 0; i < this.hitTagPool.length; i++) {
+        const tag = this.hitTagPool[i];
+        if (tag.active || tag.visible) {
+          tag.active = false;
+          tag.visible = false;
+          tag.el.style.visibility = 'hidden';
+          tag.el.style.opacity = '0';
+        }
+      }
+      this._hitTagCount = 0;
+    }
+    if (this.dmgDirPool) {
+      for (let i = 0; i < this.dmgDirPool.length; i++) {
+        const d = this.dmgDirPool[i];
+        if (d.active) {
+          d.active = false;
+          d.el.style.visibility = 'hidden';
+          d.el.style.opacity = '0';
+        }
+      }
+    }
+    this.damageTimer = 0;
+    if (this.el.damageVignette) this.el.damageVignette.style.opacity = '0';
   }
 
   bind() {
@@ -720,6 +813,7 @@ export class HUD {
     this.el.results.classList.add('hidden');
     this.el.pause.classList.add('hidden');
     this.el.tacticalMapModal?.classList.add('hidden');
+    this.clearCombatOverlays();
     this.syncOverlayState();
     this.refreshStatus();
   }
@@ -806,13 +900,15 @@ export class HUD {
     }
   }
 
-  updateHotbarDom(y) {
+  updateHotbarDom(y, now = Date.now()) {
     const primaryId = y.primaryWeapon || (y.weapon !== 'knife' ? y.weapon : this.selectedWeapon) || 'pistol';
     const pw = weaponFor(primaryId);
+    const activeW = weaponFor(y.weapon);
     const slots = y.slots || null;
     const primarySlot = this.hotbarSlots.get('primary');
+    const isPrimaryActive = y.weapon !== 'knife';
+    const isReloadingPrimary = !!(y.reloading && isPrimaryActive && !activeW.melee && activeW.reloadTime > 0);
     if (primarySlot) {
-      const isPrimaryActive = y.weapon !== 'knife';
       primarySlot.root.classList.toggle('active', isPrimaryActive);
       if (primarySlot.nameEl.textContent !== pw.shortName) {
         primarySlot.nameEl.textContent = pw.shortName;
@@ -820,10 +916,32 @@ export class HUD {
       const pAmmo = isPrimaryActive ? y.ammo : (slots && slots[primaryId] ? slots[primaryId].ammo : pw.magSize);
       const ammoText = String(pAmmo);
       if (primarySlot.ammoEl.textContent !== ammoText) primarySlot.ammoEl.textContent = ammoText;
+      if (primarySlot.reloading !== isReloadingPrimary) {
+        primarySlot.reloading = isReloadingPrimary;
+        primarySlot.root.classList.toggle('reloading', isReloadingPrimary);
+        if (!isReloadingPrimary && primarySlot.ringFg) {
+          primarySlot.lastOffset = '87.965';
+          primarySlot.ringFg.style.strokeDashoffset = '87.965';
+        }
+      }
+      if (isReloadingPrimary && primarySlot.ringFg) {
+        const total = activeW.reloadTime * 1000;
+        const left = Math.max(0, y.reloadEnd - now);
+        const pct = clamp(1 - left / total, 0, 1);
+        const offset = (87.965 * (1 - pct)).toFixed(1);
+        if (primarySlot.lastOffset !== offset) {
+          primarySlot.lastOffset = offset;
+          primarySlot.ringFg.style.strokeDashoffset = offset;
+        }
+      }
     }
     const knifeSlot = this.hotbarSlots.get('knife');
     if (knifeSlot) {
       knifeSlot.root.classList.toggle('active', y.weapon === 'knife');
+      if (knifeSlot.reloading) {
+        knifeSlot.reloading = false;
+        knifeSlot.root.classList.remove('reloading');
+      }
     }
   }
 
@@ -904,7 +1022,7 @@ export class HUD {
       c.reserve = dispRes;
       this.el.ammoReserve.textContent = dispRes;
     }
-    this.updateHotbarDom(y);
+    this.updateHotbarDom(y, now);
 
     if (y.reloading && !w.melee) {
       const total = w.reloadTime * 1000;
@@ -1015,9 +1133,9 @@ export class HUD {
       this.damageTimer -= dt;
       if (this.damageTimer <= 0) {
         this.el.damageVignette.style.opacity = '0';
-        this.el.damageDirs.innerHTML = '';
       }
     }
+    this.updateDamageDirs(dt, state.yaw || 0);
 
     // FPS
     this.frames++;
@@ -1577,6 +1695,7 @@ export class HUD {
     this.el.resetTimer.textContent = Math.ceil(msg.resetIn || 0);
     this.el.results.classList.remove('hidden');
     this.el.respawn.classList.add('hidden');
+    this.clearCombatOverlays();
     this.syncOverlayState();
   }
 
@@ -1650,22 +1769,177 @@ export class HUD {
       }
     }
     this.el.hitmarker.classList.add('show');
-    this.hitTimer = kill ? 0.55 : head ? 0.36 : 0.28;
+    this.hitTimer = kill ? 0.65 : head ? 0.42 : 0.32;
   }
 
-  showDamage(amount, dir, yaw) {
-    this.el.damageVignette.style.opacity = String(clamp(amount / 60, 0.25, 0.85));
-    this.damageTimer = 0.7;
-    if (dir && (dir[0] !== 0 || dir[2] !== 0)) {
-      // dir: saldırgandan hedefe doğru mermi vektörü. Saldırgan yönü = (-dir[0], -dir[2]).
-      // Three.js kamera ileri yönü (yaw=0) -Z'dir; CSS rotate(0) +X yönündedir (-PI/2 fark).
-      const angleToAttacker = Math.atan2(dir[0], dir[2]);
-      const rel = yaw - angleToAttacker - Math.PI / 2;
-      const el = document.createElement('div');
-      el.className = 'dmg-dir';
-      el.style.transform = `rotate(${rel}rad) translateX(70px)`;
-      this.el.damageDirs.appendChild(el);
-      setTimeout(() => el.remove(), 1100);
+  addWorldHitTags(pts, head = false, kill = false, blocked = false) {
+    if (!this.hitTagPool || !this.hitTagPool.length || !Array.isArray(pts)) return;
+    const count = Math.min(pts.length, 3);
+    for (let p = 0; p < count; p++) {
+      const pt = pts[p];
+      if (!pt || pt.length < 3) continue;
+      let slot = null;
+      let oldest = this.hitTagPool[0];
+      for (let i = 0; i < this.hitTagPool.length; i++) {
+        const tag = this.hitTagPool[i];
+        if (!tag.active) { slot = tag; break; }
+        if (tag.age > oldest.age) oldest = tag;
+      }
+      const tag = slot || oldest;
+      if (!tag.active) this._hitTagCount++;
+      tag.active = true;
+      tag.visible = false;
+      tag.x = pt[0];
+      tag.y = pt[1];
+      tag.z = pt[2];
+      tag.age = 0;
+      tag.max = 1.2;
+      tag.el.className = kill ? 'wht kill' : head ? 'wht head' : blocked ? 'wht blocked' : 'wht';
+    }
+  }
+
+  updateWorldHitTags(dt, camera) {
+    if (!this.hitTagPool || this._hitTagCount <= 0 || !camera) return;
+    const mv = camera.matrixWorldInverse.elements;
+    const pr = camera.projectionMatrix.elements;
+    const w = this._viewW || window.innerWidth;
+    const h = this._viewH || window.innerHeight;
+    let alive = 0;
+    for (let i = 0; i < this.hitTagPool.length; i++) {
+      const tag = this.hitTagPool[i];
+      if (!tag.active) continue;
+      tag.age += dt;
+      if (tag.age >= tag.max) {
+        tag.active = false;
+        if (tag.visible) {
+          tag.visible = false;
+          tag.el.style.visibility = 'hidden';
+          tag.el.style.opacity = '0';
+        }
+        continue;
+      }
+      alive++;
+      const x = tag.x;
+      const y = tag.y;
+      const z = tag.z;
+      const vx = mv[0] * x + mv[4] * y + mv[8] * z + mv[12];
+      const vy = mv[1] * x + mv[5] * y + mv[9] * z + mv[13];
+      const vz = mv[2] * x + mv[6] * y + mv[10] * z + mv[14];
+      const vw = mv[3] * x + mv[7] * y + mv[11] * z + mv[15];
+      if (vz >= -0.1) {
+        if (tag.visible) {
+          tag.visible = false;
+          tag.el.style.visibility = 'hidden';
+        }
+        continue;
+      }
+      const cx = pr[0] * vx + pr[4] * vy + pr[8] * vz + pr[12] * vw;
+      const cy = pr[1] * vx + pr[5] * vy + pr[9] * vz + pr[13] * vw;
+      const cw = pr[3] * vx + pr[7] * vy + pr[11] * vz + pr[15] * vw;
+      if (cw <= 0.001) {
+        if (tag.visible) {
+          tag.visible = false;
+          tag.el.style.visibility = 'hidden';
+        }
+        continue;
+      }
+      const sx = (cx / cw * 0.5 + 0.5) * w;
+      const sy = (-cy / cw * 0.5 + 0.5) * h;
+      if (sx < -40 || sx > w + 40 || sy < -40 || sy > h + 40) {
+        if (tag.visible) {
+          tag.visible = false;
+          tag.el.style.visibility = 'hidden';
+        }
+        continue;
+      }
+      // İlk 0.6s tam opak, sonraki 0.6s yumuşak sönümleme (Redcoats tarzı).
+      const opacity = tag.age <= 0.6 ? 1 : Math.max(0, 1 - (tag.age - 0.6) / 0.6);
+      const pop = tag.age < 0.08 ? 1.25 - 0.25 * (tag.age / 0.08) : 1;
+      tag.el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) scale(${pop.toFixed(2)})`;
+      tag.el.style.opacity = opacity.toFixed(2);
+      if (!tag.visible) {
+        tag.visible = true;
+        tag.el.style.visibility = 'visible';
+      }
+    }
+    this._hitTagCount = alive;
+  }
+
+  showDamage(amount, dir, yaw, attackerPos = null, localPos = null) {
+    this.el.damageVignette.style.opacity = String(clamp(amount / 55, 0.28, 0.85));
+    this.damageTimer = 0.45;
+    if (!this.dmgDirPool || !this.dmgDirPool.length) return;
+
+    let ux = 0;
+    let uz = 0;
+    let hasVec = false;
+    if (attackerPos && localPos && attackerPos.length >= 3) {
+      const dx = attackerPos[0] - localPos.x;
+      const dz = attackerPos[2] - localPos.z;
+      const len = Math.hypot(dx, dz);
+      if (len > 0.05) {
+        ux = dx / len;
+        uz = dz / len;
+        hasVec = true;
+      }
+    }
+    if (!hasVec && dir && (dir[0] !== 0 || dir[2] !== 0)) {
+      // dir: saldırgandan hedefe doğru vektör; saldırgan yönü tersidir (-dir).
+      const len = Math.hypot(dir[0], dir[2]);
+      if (len > 0.001) {
+        ux = -dir[0] / len;
+        uz = -dir[2] / len;
+        hasVec = true;
+      }
+    }
+    if (!hasVec) return;
+
+    let slot = null;
+    let oldest = this.dmgDirPool[0];
+    for (let i = 0; i < this.dmgDirPool.length; i++) {
+      const d = this.dmgDirPool[i];
+      if (!d.active) { slot = d; break; }
+      if (d.age > oldest.age) oldest = d;
+    }
+    const entry = slot || oldest;
+    entry.active = true;
+    entry.age = 0;
+    entry.max = 1.2;
+    entry.hasWorld = true;
+    entry.ux = ux;
+    entry.uz = uz;
+    entry.scale = clamp(0.85 + amount / 70, 0.9, 1.35);
+    entry.el.style.visibility = 'visible';
+    entry.el.style.opacity = '1';
+    this.renderDamageDirEntry(entry, yaw || 0);
+  }
+
+  renderDamageDirEntry(entry, yaw) {
+    // Three.js kamera ileri = (-sin(yaw), -cos(yaw)), sağ = (cos(yaw), -sin(yaw)).
+    const sinY = Math.sin(yaw);
+    const cosY = Math.cos(yaw);
+    const fwdDot = entry.ux * (-sinY) + entry.uz * (-cosY);
+    const rightDot = entry.ux * cosY + entry.uz * (-sinY);
+    const angle = Math.atan2(rightDot, fwdDot);
+    const r = this._dmgRadius || 140;
+    entry.el.style.transform = `rotate(${angle.toFixed(3)}rad) translateY(${-r}px) scale(${entry.scale.toFixed(2)})`;
+  }
+
+  updateDamageDirs(dt, yaw) {
+    if (!this.dmgDirPool) return;
+    for (let i = 0; i < this.dmgDirPool.length; i++) {
+      const d = this.dmgDirPool[i];
+      if (!d.active) continue;
+      d.age += dt;
+      if (d.age >= d.max) {
+        d.active = false;
+        d.el.style.visibility = 'hidden';
+        d.el.style.opacity = '0';
+        continue;
+      }
+      const opacity = d.age <= 0.25 ? 1 : Math.max(0, 1 - (d.age - 0.25) / (d.max - 0.25));
+      d.el.style.opacity = opacity.toFixed(2);
+      this.renderDamageDirEntry(d, yaw);
     }
   }
 

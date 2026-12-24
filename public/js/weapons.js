@@ -8,6 +8,82 @@ import { markReflective } from './ssr-lite.js';
 const _tmpOrigin = new THREE.Vector3();
 const _tmpEnd = new THREE.Vector3();
 const _tmpMuzzle = new THREE.Vector3();
+const _tmpDir = new THREE.Vector3();
+const _tmpShort = new THREE.Vector3();
+
+const BLOOD_COLORS = [
+  [0.92, 0.025, 0.02],
+  [0.78, 0.012, 0.012],
+  [1.0, 0.085, 0.055],
+];
+const DUST_COLORS = [
+  [0.72, 0.65, 0.50],
+  [0.58, 0.52, 0.40],
+  [0.80, 0.74, 0.60],
+];
+const SMOKE_COLORS = [
+  [0.74, 0.76, 0.78],
+  [0.62, 0.64, 0.66],
+];
+
+function createParticlePool(scene, capacity, size, opacity, map) {
+  const geo = new THREE.BufferGeometry();
+  const positions = new Float32Array(capacity * 3);
+  const colors = new Float32Array(capacity * 3);
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setDrawRange(0, 0);
+  const mat = new THREE.PointsMaterial({
+    size,
+    map,
+    vertexColors: true,
+    transparent: true,
+    opacity,
+    depthWrite: false,
+    sizeAttenuation: true,
+  });
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+  points.renderOrder = 4;
+  scene.add(points);
+  return {
+    capacity,
+    count: 0,
+    hadCount: false,
+    geo,
+    points,
+    positions,
+    colors,
+    x: new Float32Array(capacity),
+    y: new Float32Array(capacity),
+    z: new Float32Array(capacity),
+    vx: new Float32Array(capacity),
+    vy: new Float32Array(capacity),
+    vz: new Float32Array(capacity),
+    life: new Float32Array(capacity),
+    max: new Float32Array(capacity),
+    grav: new Float32Array(capacity),
+    r: new Float32Array(capacity),
+    g: new Float32Array(capacity),
+    b: new Float32Array(capacity),
+  };
+}
+
+function closestDistToSegment(cx, cy, cz, ax, ay, az, bx, by, bz) {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const vz = bz - az;
+  const lenSq = vx * vx + vy * vy + vz * vz;
+  if (lenSq < 1e-4) return Infinity;
+  const t = ((cx - ax) * vx + (cy - ay) * vy + (cz - az) * vz) / lenSq;
+  // Mermi atıcının namlusunda (t<=0.02) kameranın arkasında/yanındaysa vızıltı çalma.
+  if (t <= 0.02) return Infinity;
+  const tc = t > 1 ? 1 : t;
+  const px = ax + vx * tc;
+  const py = ay + vy * tc;
+  const pz = az + vz * tc;
+  return Math.hypot(cx - px, cy - py, cz - pz);
+}
 
 const GUN_MAT = {
   metal: new THREE.MeshStandardMaterial({ color: 0x7c878e, roughness: 0.38, metalness: 0.55, flatShading: true, emissive: 0x20272b, emissiveIntensity: 0.45 }),
@@ -158,6 +234,23 @@ function flashTexture() {
   return tex;
 }
 
+function puffTexture() {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(32, 32, 2, 32, 32, 31);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.38, 'rgba(255,255,255,0.82)');
+  grad.addColorStop(0.72, 'rgba(255,255,255,0.28)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export class WeaponSystem {
   constructor(scene, camera, audio) {
     this.scene = scene;
@@ -210,7 +303,7 @@ export class WeaponSystem {
     this.scene.add(this.flashLight);
 
     this.tracers = [];
-    for (let i = 0; i < 28; i++) {
+    for (let i = 0; i < 36; i++) {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
       const mat = new THREE.LineBasicMaterial({
@@ -221,24 +314,45 @@ export class WeaponSystem {
       line.frustumCulled = false;
       line.renderOrder = 4;
       this.scene.add(line);
-      this.tracers.push({ line, life: 0, max: 0.12 });
+      this.tracers.push({ line, life: 0, max: 0.09, baseOpacity: 0.65 });
     }
 
     this.maxParticles = 350;
-    this.activeParticles = 0;
-    this.particles = [];
-    const pGeo = new THREE.BufferGeometry();
-    this.pPositions = new Float32Array(this.maxParticles * 3);
-    this.pColors = new Float32Array(this.maxParticles * 3);
-    pGeo.setAttribute('position', new THREE.BufferAttribute(this.pPositions, 3));
-    pGeo.setAttribute('color', new THREE.BufferAttribute(this.pColors, 3));
-    this.particleGeo = pGeo;
-    this.particlePoints = new THREE.Points(pGeo, new THREE.PointsMaterial({
-      size: 0.16, vertexColors: true, transparent: true, opacity: 0.9, depthWrite: false,
-    }));
-    this.particlePoints.frustumCulled = false;
-    this.particlePoints.renderOrder = 4;
-    this.scene.add(this.particlePoints);
+    this.puffTex = puffTexture();
+    this.bloodPool = createParticlePool(scene, 350, 0.34, 0.94, this.puffTex);
+    this.dustPool = createParticlePool(scene, 350, 0.50, 0.58, this.puffTex);
+
+    // Genişleyen kısa ömürlü kan/toz/duman bulutu sprite havuzu (kare başına tahsis yok).
+    this.puffs = [];
+    for (let i = 0; i < 18; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: this.puffTex,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        depthTest: true,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      sprite.frustumCulled = false;
+      sprite.renderOrder = 5;
+      this.scene.add(sprite);
+      this.puffs.push({
+        sprite,
+        active: false,
+        age: 0,
+        life: 0.3,
+        startScale: 0.3,
+        endScale: 1.0,
+        baseOpacity: 0.7,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+      });
+    }
+    this._lastKillVictimId = null;
+    this._lastKillBurstAt = 0;
   }
 
   setWeapon(id) {
@@ -280,16 +394,22 @@ export class WeaponSystem {
 
   localShot(weaponId, dir, origin, hitPoints, hitType = 'world') {
     const w = weaponFor(weaponId);
+    const isShotgun = w.pellets > 1;
     this.audio.shot(w.audio, 0);
     if (w.melee) {
       this.slashAnim = 1.0;
       const list = Array.isArray(hitPoints) ? hitPoints : [hitPoints];
+      let worldTicked = false;
       for (const item of list) {
         if (!item) continue;
         const end = item.isVector3 ? item : item.point;
         const type = item.type || hitType;
         if (end && (type === 'player' || type === 'world')) {
           this.spawnImpact(end, type);
+          if (type === 'world' && !worldTicked) {
+            worldTicked = true;
+            this.audio.groundImpact(this.camera.position.distanceTo(end));
+          }
         }
       }
       return list[0];
@@ -299,24 +419,62 @@ export class WeaponSystem {
     const muzzle = this.root.visible && !this.scoped
       ? this.muzzleWorld()
       : _tmpMuzzle.set(origin.x + dir.x * 0.75, origin.y + dir.y * 0.75 - 0.14, origin.z + dir.z * 0.75);
-    if (!this.scoped) this.showFlash(muzzle);
+    if (!this.scoped) {
+      this.showFlash(muzzle, isShotgun);
+      if (isShotgun) this.spawnMuzzleSmoke(muzzle, dir);
+    }
     const list = Array.isArray(hitPoints) ? hitPoints : [hitPoints || { point: this.traceVisual(origin, dir, w.range), type: hitType }];
+    let playerBursts = 0;
+    let worldBursts = 0;
+    let worldAudioPlayed = false;
+    const maxPlayerBursts = isShotgun ? 2 : 1;
+    const maxWorldBursts = isShotgun ? 3 : 1;
+    const tracerOpacity = isShotgun ? 0.24 : (w.scope ? 0.80 : 0.65);
+    const tracerLife = isShotgun ? 0.055 : (w.scope ? 0.13 : 0.09);
+    const tracerColor = isShotgun ? 0xffcf88 : 0xffdd9a;
+
     for (const item of list) {
       const end = item && item.isVector3 ? item : (item && item.point ? item.point : this.traceVisual(origin, dir, w.range));
       const type = item && item.type ? item.type : hitType;
-      this.spawnTracer(muzzle, end);
-      if (type === 'player' || type === 'world') this.spawnImpact(end, type);
+      if (isShotgun && type === 'air') {
+        // Iskalanan saçmalar için kısa ve soluk iz; haritayı boyamasın.
+        const segLen = muzzle.distanceTo(end);
+        if (segLen > 12) {
+          _tmpShort.copy(end).sub(muzzle).multiplyScalar(12 / segLen).add(muzzle);
+          this.spawnTracer(muzzle, _tmpShort, 0.14, 0.045, tracerColor);
+        } else {
+          this.spawnTracer(muzzle, end, 0.16, 0.045, tracerColor);
+        }
+      } else {
+        this.spawnTracer(muzzle, end, tracerOpacity, tracerLife, tracerColor);
+      }
+      if (type === 'player' && playerBursts < maxPlayerBursts) {
+        playerBursts++;
+        this.spawnImpact(end, 'player', isShotgun ? 0.85 : 1);
+      } else if (type === 'world') {
+        if (worldBursts < maxWorldBursts) {
+          worldBursts++;
+          this.spawnImpact(end, 'world', isShotgun ? 0.75 : 1);
+        }
+        if (!worldAudioPlayed) {
+          worldAudioPlayed = true;
+          this.audio.groundImpact(this.camera.position.distanceTo(end));
+        }
+      }
     }
     return list[0];
   }
 
   remoteShot(msg) {
     const w = weaponFor(msg.w);
+    const isShotgun = w.pellets > 1;
     _tmpOrigin.set(msg.o[0], msg.o[1], msg.o[2]);
-    const dist = this.camera.position.distanceTo(_tmpOrigin);
+    const camPos = this.camera.position;
+    const dist = camPos.distanceTo(_tmpOrigin);
     this.audio.shot(w.audio, dist);
+    const endpoints = msg.e || [];
     if (w.melee) {
-      for (const e of msg.e || []) {
+      for (const e of endpoints) {
         _tmpEnd.set(e[0], e[1], e[2]);
         if (msg.hit === 'player' || msg.hit === 'world') {
           this.spawnImpact(_tmpEnd, msg.hit === 'player' ? 'player' : 'world');
@@ -324,56 +482,279 @@ export class WeaponSystem {
       }
       return;
     }
-    if (dist < 80) this.showFlash(_tmpOrigin);
-    for (const e of msg.e || []) {
+
+    // Düşman mermisi kameraya 5 m içinden geçerse bir kez vızıltı çal.
+    if (dist > 3.0) {
+      let bestFlyby = Infinity;
+      for (const e of endpoints) {
+        const d = closestDistToSegment(camPos.x, camPos.y, camPos.z, _tmpOrigin.x, _tmpOrigin.y, _tmpOrigin.z, e[0], e[1], e[2]);
+        if (d < bestFlyby) bestFlyby = d;
+      }
+      if (bestFlyby < 5.0) this.audio.flyby(bestFlyby);
+    }
+
+    if (dist < 80) {
+      this.showFlash(_tmpOrigin, isShotgun);
+      if (isShotgun && dist < 50 && endpoints.length > 0) {
+        _tmpDir.set(endpoints[0][0] - _tmpOrigin.x, endpoints[0][1] - _tmpOrigin.y, endpoints[0][2] - _tmpOrigin.z);
+        const len = _tmpDir.length();
+        if (len > 0.01) {
+          _tmpDir.multiplyScalar(1 / len);
+          this.spawnMuzzleSmoke(_tmpOrigin, _tmpDir);
+        }
+      }
+    }
+
+    const tracerOpacity = isShotgun ? 0.20 : (w.scope ? 0.72 : 0.58);
+    const tracerLife = isShotgun ? 0.05 : (w.scope ? 0.12 : 0.085);
+    const tracerColor = isShotgun ? 0xffcf88 : 0xffdd9a;
+    const airCutoff = w.range - 0.5;
+    let impactCount = 0;
+    const maxImpacts = isShotgun ? 2 : 1;
+    let worldAudioPlayed = false;
+
+    for (const e of endpoints) {
       _tmpEnd.set(e[0], e[1], e[2]);
-      this.spawnTracer(_tmpOrigin, _tmpEnd);
-      if (msg.hit === 'player' || msg.hit === 'world') {
-        this.spawnImpact(_tmpEnd, msg.hit === 'player' ? 'player' : 'world');
+      const segLen = _tmpOrigin.distanceTo(_tmpEnd);
+      const isAirMiss = segLen >= airCutoff;
+      if (isShotgun && isAirMiss && segLen > 12) {
+        _tmpShort.copy(_tmpEnd).sub(_tmpOrigin).multiplyScalar(12 / segLen).add(_tmpOrigin);
+        this.spawnTracer(_tmpOrigin, _tmpShort, 0.13, 0.04, tracerColor);
+      } else {
+        this.spawnTracer(_tmpOrigin, _tmpEnd, isAirMiss && isShotgun ? 0.15 : tracerOpacity, tracerLife, tracerColor);
+      }
+      // Sunucu hit tipi tüm atışı temsil eder; menzil sonundaki hava ıskalarına kan/toz çizme.
+      if (!isAirMiss && (msg.hit === 'player' || msg.hit === 'world')) {
+        if (impactCount < maxImpacts) {
+          impactCount++;
+          this.spawnImpact(_tmpEnd, msg.hit === 'player' ? 'player' : 'world', isShotgun ? 0.8 : 1);
+        }
+        if (msg.hit === 'world' && !worldAudioPlayed) {
+          const hitDist = camPos.distanceTo(_tmpEnd);
+          if (hitDist < 42) {
+            worldAudioPlayed = true;
+            this.audio.groundImpact(hitDist);
+          }
+        }
       }
     }
   }
 
-  showFlash(pos) {
+  showFlash(pos, isShotgun = false) {
     this.flash.position.copy(pos);
     this.flash.material.opacity = 1;
     this.flash.material.rotation = Math.random() * Math.PI;
-    const s = 0.22 + Math.random() * 0.14;
+    const s = isShotgun ? (0.34 + Math.random() * 0.12) : (0.20 + Math.random() * 0.12);
     this.flash.scale.set(s, s, 1);
     this.flash.visible = true;
-    this.flashLife = 0.055;
+    this.flashLife = isShotgun ? 0.065 : 0.05;
+    this.flashMaxLife = this.flashLife;
     this.flashLight.position.copy(pos);
-    this.flashLight.intensity = 4;
+    this.flashLight.intensity = isShotgun ? 5.5 : 3.6;
   }
 
-  spawnTracer(a, b) {
-    const t = this.tracers.find((x) => x.life <= 0) || this.tracers[0];
+  spawnTracer(a, b, opacity = 0.65, maxLife = 0.09, colorHex = 0xffdd9a) {
+    let slot = null;
+    let oldest = this.tracers[0];
+    for (let i = 0; i < this.tracers.length; i++) {
+      const x = this.tracers[i];
+      if (x.life <= 0) { slot = x; break; }
+      if (x.life < oldest.life) oldest = x;
+    }
+    const t = slot || oldest;
     const pos = t.line.geometry.attributes.position;
     pos.setXYZ(0, a.x, a.y, a.z);
     pos.setXYZ(1, b.x, b.y, b.z);
     pos.needsUpdate = true;
-    t.line.material.opacity = 0.9;
+    t.line.material.color.setHex(colorHex);
+    t.line.material.opacity = opacity;
+    t.baseOpacity = opacity;
+    t.max = maxLife;
+    t.life = maxLife;
     t.line.visible = true;
-    t.life = t.max;
   }
 
-  spawnImpact(point, type) {
-    const count = type === 'player' ? 9 : 7;
-    const colors = type === 'player'
-      ? [[0.55, 0.06, 0.05], [0.7, 0.1, 0.08], [0.4, 0.03, 0.03]]
-      : [[0.7, 0.64, 0.5], [0.6, 0.55, 0.42], [0.78, 0.72, 0.58]];
+  spawnPuff(x, y, z, colorHex, startScale, endScale, life, opacity, vx = 0, vy = 0, vz = 0) {
+    let slot = null;
+    let oldest = this.puffs[0];
+    for (let i = 0; i < this.puffs.length; i++) {
+      const p = this.puffs[i];
+      if (!p.active) { slot = p; break; }
+      if (p.age > oldest.age) oldest = p;
+    }
+    const p = slot || oldest;
+    p.active = true;
+    p.age = 0;
+    p.life = life;
+    p.startScale = startScale;
+    p.endScale = endScale;
+    p.baseOpacity = opacity;
+    p.vx = vx;
+    p.vy = vy;
+    p.vz = vz;
+    p.sprite.material.color.setHex(colorHex);
+    p.sprite.material.opacity = opacity;
+    p.sprite.position.set(x, y, z);
+    p.sprite.scale.set(startScale, startScale, 1);
+    p.sprite.visible = true;
+  }
+
+  pushParticle(pool, x, y, z, vx, vy, vz, life, grav, r, g, b) {
+    if (this.bloodPool.count + this.dustPool.count >= this.maxParticles) return;
+    if (pool.count >= pool.capacity) return;
+    const i = pool.count++;
+    pool.x[i] = x; pool.y[i] = y; pool.z[i] = z;
+    pool.vx[i] = vx; pool.vy[i] = vy; pool.vz[i] = vz;
+    pool.life[i] = life; pool.max[i] = life;
+    pool.grav[i] = grav;
+    pool.r[i] = r; pool.g[i] = g; pool.b[i] = b;
+  }
+
+  spawnMuzzleSmoke(pos, dir) {
+    this.spawnPuff(
+      pos.x + dir.x * 0.14, pos.y + dir.y * 0.14, pos.z + dir.z * 0.14,
+      0xd4d8da, 0.24, 0.92, 0.42, 0.40,
+      dir.x * 1.1, dir.y * 0.4 + 0.55, dir.z * 1.1,
+    );
+    for (let i = 0; i < 4; i++) {
+      const c = SMOKE_COLORS[i & 1];
+      this.pushParticle(
+        this.dustPool,
+        pos.x + dir.x * 0.12, pos.y + dir.y * 0.12, pos.z + dir.z * 0.12,
+        dir.x * (0.9 + Math.random() * 1.1) + (Math.random() - 0.5) * 0.7,
+        dir.y * 0.5 + 0.35 + Math.random() * 0.6,
+        dir.z * (0.9 + Math.random() * 1.1) + (Math.random() - 0.5) * 0.7,
+        0.35 + Math.random() * 0.25, -0.6,
+        c[0], c[1], c[2],
+      );
+    }
+  }
+
+  spawnImpact(point, type, scale = 1) {
+    const x = Array.isArray(point) ? point[0] : point.x;
+    const y = Array.isArray(point) ? point[1] : point.y;
+    const z = Array.isArray(point) ? point[2] : point.z;
+    if (type === 'player') {
+      this.spawnPuff(x, y, z, 0xd81915, 0.28 * scale, 0.9 * scale, 0.26, 0.76, 0, 0.35, 0);
+      const count = Math.round(10 * scale);
+      for (let i = 0; i < count; i++) {
+        const c = BLOOD_COLORS[i % BLOOD_COLORS.length];
+        this.pushParticle(
+          this.bloodPool, x, y, z,
+          (Math.random() - 0.5) * 4.2 * scale,
+          (0.6 + Math.random() * 2.8) * scale,
+          (Math.random() - 0.5) * 4.2 * scale,
+          0.32 + Math.random() * 0.36, 9.8,
+          c[0], c[1], c[2],
+        );
+      }
+    } else {
+      this.spawnPuff(x, y + 0.08, z, 0xbab095, 0.26 * scale, 0.95 * scale, 0.36, 0.50, 0, 0.85, 0);
+      const count = Math.round(5 * scale);
+      for (let i = 0; i < count; i++) {
+        const c = DUST_COLORS[i % DUST_COLORS.length];
+        this.pushParticle(
+          this.dustPool, x, y + 0.04, z,
+          (Math.random() - 0.5) * 2.8 * scale,
+          (0.8 + Math.random() * 2.2) * scale,
+          (Math.random() - 0.5) * 2.8 * scale,
+          0.38 + Math.random() * 0.35, 6.2,
+          c[0], c[1], c[2],
+        );
+      }
+    }
+  }
+
+  spawnBloodConfirm(point, head = false) {
+    const x = Array.isArray(point) ? point[0] : point.x;
+    const y = Array.isArray(point) ? point[1] : point.y;
+    const z = Array.isArray(point) ? point[2] : point.z;
+    const s = head ? 1.25 : 1.0;
+    this.spawnPuff(x, y, z, head ? 0xee241e : 0xd61915, 0.30 * s, 1.0 * s, 0.28, 0.80, 0, 0.4, 0);
+    const count = head ? 10 : 7;
     for (let i = 0; i < count; i++) {
-      if (this.particles.length >= this.maxParticles) break;
-      const c = colors[Math.floor(Math.random() * colors.length)];
-      this.particles.push({
-        x: point.x, y: point.y, z: point.z,
-        vx: (Math.random() - 0.5) * 3.2,
-        vy: Math.random() * 2.6,
-        vz: (Math.random() - 0.5) * 3.2,
-        life: 0.4 + Math.random() * 0.5,
-        max: 0.9,
-        r: c[0], g: c[1], b: c[2],
-      });
+      const c = BLOOD_COLORS[i % BLOOD_COLORS.length];
+      this.pushParticle(
+        this.bloodPool, x, y, z,
+        (Math.random() - 0.5) * 4.6 * s,
+        (0.8 + Math.random() * 3.0) * s,
+        (Math.random() - 0.5) * 4.6 * s,
+        0.35 + Math.random() * 0.35, 9.8,
+        c[0], c[1], c[2],
+      );
+    }
+  }
+
+  spawnKillBurst(point, victimKey = null) {
+    const now = performance.now();
+    if (victimKey && victimKey === this._lastKillVictimId && now - this._lastKillBurstAt < 500) return;
+    if (victimKey) {
+      this._lastKillVictimId = victimKey;
+      this._lastKillBurstAt = now;
+    }
+    const x = Array.isArray(point) ? point[0] : point.x;
+    const y = Array.isArray(point) ? point[1] : point.y;
+    const z = Array.isArray(point) ? point[2] : point.z;
+    this.spawnPuff(x, y, z, 0xc8100d, 0.52, 2.05, 0.44, 0.88, 0, 0.45, 0);
+    this.spawnPuff(x + (Math.random() - 0.5) * 0.25, y + 0.15, z + (Math.random() - 0.5) * 0.25, 0xe62920, 0.34, 1.4, 0.32, 0.72, 0, 0.9, 0);
+    for (let i = 0; i < 24; i++) {
+      const c = BLOOD_COLORS[i % BLOOD_COLORS.length];
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.6 + Math.random() * 4.2;
+      this.pushParticle(
+        this.bloodPool, x, y, z,
+        Math.cos(ang) * spd,
+        1.2 + Math.random() * 3.8,
+        Math.sin(ang) * spd,
+        0.45 + Math.random() * 0.48, 9.8,
+        c[0], c[1], c[2],
+      );
+    }
+  }
+
+  updateParticlePool(pool, dt) {
+    const had = pool.hadCount;
+    let n = 0;
+    const count = pool.count;
+    for (let i = 0; i < count; i++) {
+      const life = pool.life[i] - dt;
+      if (life <= 0) continue;
+      let vy = pool.vy[i] - pool.grav[i] * dt;
+      let vx = pool.vx[i];
+      let vz = pool.vz[i];
+      let x = pool.x[i] + vx * dt;
+      let y = pool.y[i] + vy * dt;
+      let z = pool.z[i] + vz * dt;
+      const floorY = heightAt(x, z) + 0.05;
+      if (y < floorY) {
+        y = floorY;
+        vy *= -0.22;
+        vx *= 0.65;
+        vz *= 0.65;
+      }
+      pool.x[n] = x; pool.y[n] = y; pool.z[n] = z;
+      pool.vx[n] = vx; pool.vy[n] = vy; pool.vz[n] = vz;
+      pool.life[n] = life; pool.max[n] = pool.max[i];
+      pool.grav[n] = pool.grav[i];
+      const r = pool.r[i]; const g = pool.g[i]; const b = pool.b[i];
+      pool.r[n] = r; pool.g[n] = g; pool.b[n] = b;
+      const i3 = n * 3;
+      pool.positions[i3] = x;
+      pool.positions[i3 + 1] = y;
+      pool.positions[i3 + 2] = z;
+      pool.colors[i3] = r;
+      pool.colors[i3 + 1] = g;
+      pool.colors[i3 + 2] = b;
+      n++;
+    }
+    pool.count = n;
+    pool.hadCount = n > 0;
+    if (n > 0 || had) {
+      pool.geo.setDrawRange(0, n);
+      if (n > 0) {
+        pool.geo.attributes.position.needsUpdate = true;
+        pool.geo.attributes.color.needsUpdate = true;
+      }
     }
   }
 
@@ -420,53 +801,38 @@ export class WeaponSystem {
         this.flash.visible = false;
         this.flashLight.intensity = 0;
       } else {
-        this.flash.material.opacity = this.flashLife / 0.055;
+        this.flash.material.opacity = this.flashLife / (this.flashMaxLife || 0.055);
       }
     }
 
-    for (const t of this.tracers) {
+    for (let i = 0; i < this.tracers.length; i++) {
+      const t = this.tracers[i];
       if (t.life > 0) {
         t.life -= dt;
-        t.line.material.opacity = Math.max(0, t.life / t.max) * 0.9;
+        t.line.material.opacity = Math.max(0, t.life / t.max) * t.baseOpacity;
         if (t.life <= 0) t.line.visible = false;
       }
     }
 
-    const hadParticles = this.activeParticles > 0;
-    let n = 0;
-    for (let i = 0; i < this.particles.length; i++) {
-      const p = this.particles[i];
-      p.life -= dt;
-      if (p.life <= 0) continue;
-      p.vy -= 9.8 * dt;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.z += p.vz * dt;
-      const floorY = heightAt(p.x, p.z) + 0.05;
-      if (p.y < floorY) {
-        p.y = floorY;
-        p.vy *= -0.25;
-        p.vx *= 0.7;
-        p.vz *= 0.7;
+    for (let i = 0; i < this.puffs.length; i++) {
+      const p = this.puffs[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.active = false;
+        p.sprite.visible = false;
+        continue;
       }
-      this.particles[n] = p;
-      const i3 = n * 3;
-      this.pPositions[i3] = p.x;
-      this.pPositions[i3 + 1] = p.y;
-      this.pPositions[i3 + 2] = p.z;
-      this.pColors[i3] = p.r;
-      this.pColors[i3 + 1] = p.g;
-      this.pColors[i3 + 2] = p.b;
-      n++;
+      const k = p.age / p.life;
+      const s = p.startScale + (p.endScale - p.startScale) * (1 - (1 - k) * (1 - k));
+      p.sprite.scale.set(s, s, 1);
+      p.sprite.position.x += p.vx * dt;
+      p.sprite.position.y += p.vy * dt;
+      p.sprite.position.z += p.vz * dt;
+      p.sprite.material.opacity = p.baseOpacity * (1 - k);
     }
-    this.particles.length = n;
-    if (n > 0 || hadParticles) {
-      this.particleGeo.setDrawRange(0, n);
-      if (n > 0) {
-        this.particleGeo.attributes.position.needsUpdate = true;
-        this.particleGeo.attributes.color.needsUpdate = true;
-      }
-    }
-    this.activeParticles = n;
+
+    this.updateParticlePool(this.bloodPool, dt);
+    this.updateParticlePool(this.dustPool, dt);
   }
 }

@@ -361,7 +361,7 @@ test('Oyun kuralları: bölge ele geçirme, komuta kilidi, tekne koltukları ve 
   const passengerShot = ws1.sent.find((m) => m.t === 'shot' && m.s === p2.id);
   assert.ok(passengerShot);
   assert.equal(passengerShot.w, 'shotgun');
-  assert.equal(passengerShot.e.length, 8);
+  assert.equal(passengerShot.e.length, 9);
 
   game.onExit(p1);
   game.onExit(p2);

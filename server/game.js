@@ -8,6 +8,7 @@ import {
 } from '../shared/map.js';
 import {
   WEAPONS, weaponFor, isPrimaryWeapon, damageAtRange, createLoadout, KNIFE_SPEED_MULT,
+  pelletDirs, sanitizeSeed, playerHitParts,
 } from '../shared/weapons.js';
 import { botTick, createBotPlayer, resetBot, redistributeBotRoles } from './bots.js';
 
@@ -75,29 +76,6 @@ function normalize3(x, y, z) {
   const l = Math.hypot(x, y, z);
   if (l < 1e-6) return { x: 0, y: 0, z: 1 };
   return { x: x / l, y: y / l, z: z / l };
-}
-
-function spreadDirection(dir, spread) {
-  if (spread <= 0) return dir;
-  const upX = Math.abs(dir.y) > 0.98 ? 1 : 0;
-  const upY = Math.abs(dir.y) > 0.98 ? 0 : 1;
-  let rx = -dir.z * upY;
-  let ry = dir.z * upX;
-  let rz = dir.x * upY - dir.y * upX;
-  const rl = Math.hypot(rx, ry, rz) || 1;
-  rx /= rl;
-  ry /= rl;
-  rz /= rl;
-  const ux = ry * dir.z - rz * dir.y;
-  const uy = rz * dir.x - rx * dir.z;
-  const uz = rx * dir.y - ry * dir.x;
-  const a = Math.random() * Math.PI * 2;
-  const r = Math.sqrt(Math.random()) * spread;
-  return normalize3(
-    dir.x + (rx * Math.cos(a) + ux * Math.sin(a)) * r,
-    dir.y + (ry * Math.cos(a) + uy * Math.sin(a)) * r,
-    dir.z + (rz * Math.cos(a) + uz * Math.sin(a)) * r,
-  );
 }
 
 export class Game {
@@ -435,6 +413,7 @@ export class Game {
       joinedAt: now,
       lastInputAt: now,
       lastChatAt: 0,
+      posHistory: [],
     };
     this.players.set(id, p);
     ws.player = p;
@@ -697,6 +676,7 @@ export class Game {
     p.respawnAt = 0;
     p.moveBudget = 2.0;
     p.lastInputAt = Date.now();
+    this.resetPosHistory(p, p.lastInputAt);
     if (weapon.starterScooter) this.ensurePersonalScooter(p);
     else this.cleanupPersonalScooter(p);
     if (p.bot) {
@@ -909,6 +889,83 @@ export class Game {
     return { x: p.x, y: p.y + h, z: p.z };
   }
 
+  // --- Konum geçmişi (gecikme telafisi) -----------------------------------
+
+  recordPosition(p, now = Date.now()) {
+    if (!p.posHistory) p.posHistory = [];
+    const hist = p.posHistory;
+    const sample = {
+      t: now,
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      crouch: !!p.crouch,
+      veh: !!p.inVehicle,
+    };
+    if (hist.length > 0 && hist[hist.length - 1].t === now) {
+      hist[hist.length - 1] = sample;
+    } else {
+      hist.push(sample);
+    }
+    const cutoff = now - NET.historyMs;
+    while (hist.length > 0 && hist[0].t < cutoff) hist.shift();
+    if (hist.length > 32) hist.splice(0, hist.length - 32);
+  }
+
+  resetPosHistory(p, now = Date.now()) {
+    p.posHistory = [];
+    if (p.alive) this.recordPosition(p, now);
+  }
+
+  rewindTarget(target, rewindTime) {
+    const cur = {
+      x: target.x,
+      y: target.y,
+      z: target.z,
+      crouch: !!target.crouch,
+      veh: !!target.inVehicle,
+    };
+    const hist = target.posHistory;
+    if (!Number.isFinite(rewindTime) || !hist || hist.length === 0) return cur;
+    if (rewindTime <= hist[0].t) {
+      const s = hist[0];
+      return { x: s.x, y: s.y, z: s.z, crouch: s.crouch, veh: s.veh };
+    }
+    const last = hist[hist.length - 1];
+    if (rewindTime >= last.t) {
+      const curT = Math.max(last.t, Date.now());
+      if (rewindTime >= curT || curT === last.t) return cur;
+      if (last.veh !== cur.veh || Math.hypot(cur.x - last.x, cur.z - last.z) > 12) return cur;
+      const f = clamp((rewindTime - last.t) / (curT - last.t), 0, 1);
+      return {
+        x: last.x + (cur.x - last.x) * f,
+        y: last.y + (cur.y - last.y) * f,
+        z: last.z + (cur.z - last.z) * f,
+        crouch: f < 0.5 ? last.crouch : cur.crouch,
+        veh: cur.veh,
+      };
+    }
+    for (let i = hist.length - 1; i > 0; i--) {
+      const a = hist[i - 1];
+      const b = hist[i];
+      if (rewindTime >= a.t && rewindTime <= b.t) {
+        if (a.veh !== b.veh || Math.hypot(b.x - a.x, b.z - a.z) > 12) {
+          return { x: b.x, y: b.y, z: b.z, crouch: b.crouch, veh: b.veh };
+        }
+        const span = b.t - a.t;
+        const f = span > 0 ? clamp((rewindTime - a.t) / span, 0, 1) : 1;
+        return {
+          x: a.x + (b.x - a.x) * f,
+          y: a.y + (b.y - a.y) * f,
+          z: a.z + (b.z - a.z) * f,
+          crouch: f < 0.5 ? a.crouch : b.crouch,
+          veh: b.veh,
+        };
+      }
+    }
+    return cur;
+  }
+
   // --- Silahlar -----------------------------------------------------------
 
   onShoot(p, msg) {
@@ -920,7 +977,17 @@ export class Game {
     const ground = heightAt(p.x, p.z);
     if (!p.inVehicle && ground < WORLD.waterLevel - 1 && p.y < WORLD.waterLevel + 0.5) return;
     const dir = normalize3(num(msg.dx, 0), num(msg.dy, 0), num(msg.dz, 1));
-    this.fireWeapon(p, dir);
+    const seed = sanitizeSeed(msg.seed);
+    const now = Date.now();
+    const maxLag = NET.maxLagCompMs;
+    let rewindTime = now;
+    if (typeof msg.viewTime === 'number' && Number.isFinite(msg.viewTime)) {
+      rewindTime = clamp(msg.viewTime, now - maxLag, now);
+    } else if (typeof msg.rtt === 'number' && Number.isFinite(msg.rtt)) {
+      const rtt = clamp(msg.rtt, 0, 500);
+      rewindTime = clamp(now - rtt * 0.5 - NET.interpDelayMs, now - maxLag, now);
+    }
+    this.fireWeapon(p, dir, { seed, rewindTime });
   }
 
   startReload(p) {
@@ -950,7 +1017,7 @@ export class Game {
     if (p.ws) this.sendTo(p, { t: 'reloaded', ammo: p.ammo, reserve: p.reserve });
   }
 
-  traceShot(origin, dir, range, shooter) {
+  traceShot(origin, dir, range, shooter, rewindTime = null) {
     const weapon = weaponFor(shooter.weapon);
     const extraR = weapon.melee ? 0.36 : 0;
     let bestT = range;
@@ -959,20 +1026,13 @@ export class Game {
 
     for (const target of this.players.values()) {
       if (!target.alive || target.id === shooter.id || target.team === shooter.team) continue;
-      if (Math.abs(target.x - origin.x) > range + 3 || Math.abs(target.z - origin.z) > range + 3) continue;
-      const parts = target.crouch
-        ? [
-          { y: target.y + 1.26, r: 0.26 + extraR, name: 'head', mult: weapon.headMultiplier },
-          { y: target.y + 0.84, r: 0.38 + extraR, name: 'torso', mult: 1 },
-          { y: target.y + 0.38, r: 0.34 + extraR, name: 'legs', mult: weapon.limbMultiplier },
-        ]
-        : [
-          { y: target.y + 1.62, r: 0.26 + extraR, name: 'head', mult: weapon.headMultiplier },
-          { y: target.y + 1.08, r: 0.38 + extraR, name: 'torso', mult: 1 },
-          { y: target.y + 0.52, r: 0.34 + extraR, name: 'legs', mult: weapon.limbMultiplier },
-        ];
+      const pos = rewindTime !== null ? this.rewindTarget(target, rewindTime) : {
+        x: target.x, y: target.y, z: target.z, crouch: !!target.crouch, veh: !!target.inVehicle,
+      };
+      if (Math.abs(pos.x - origin.x) > range + 3 || Math.abs(pos.z - origin.z) > range + 3) continue;
+      const parts = playerHitParts(pos.y, pos.crouch, pos.veh, weapon.headMultiplier, weapon.limbMultiplier, extraR);
       for (const part of parts) {
-        const t = raySphere(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, target.x, part.y, target.z, part.r, bestT);
+        const t = raySphere(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, pos.x, part.y, pos.z, part.r, bestT);
         if (t !== null && t < bestT) {
           bestT = t;
           bestPlayer = target;
@@ -1006,7 +1066,7 @@ export class Game {
     };
   }
 
-  fireWeapon(shooter, baseDir) {
+  fireWeapon(shooter, baseDir, opts = {}) {
     if (!shooter.alive || shooter.reloadingUntil) return false;
     const weapon = weaponFor(shooter.weapon);
     const now = Date.now();
@@ -1031,14 +1091,17 @@ export class Game {
       && !shooter.sprint;
     shooter.aimSettled = aimSettled;
     const baseSpread = (aimSettled ? weapon.spreadAim : weapon.spreadHip) + movingPenalty + (shooter.sprint ? 0.025 : 0);
+    const seed = sanitizeSeed(opts.seed);
+    const rewindTime = typeof opts.rewindTime === 'number' && Number.isFinite(opts.rewindTime) ? opts.rewindTime : null;
+    const dirs = pelletDirs(baseDir, baseSpread, weapon.pellets, seed);
     const endpoints = [];
     const hits = new Map();
     let anyPlayerHit = false;
     let anyWorldHit = false;
 
-    for (let i = 0; i < weapon.pellets; i++) {
-      const dir = spreadDirection(baseDir, baseSpread);
-      const hit = this.traceShot(origin, dir, weapon.range, shooter);
+    for (let i = 0; i < dirs.length; i++) {
+      const dir = dirs[i];
+      const hit = this.traceShot(origin, dir, weapon.range, shooter, rewindTime);
       endpoints.push([r2(hit.point.x), r2(hit.point.y), r2(hit.point.z)]);
       if (hit.type === 'world') anyWorldHit = true;
       if (hit.player) {
@@ -1046,11 +1109,17 @@ export class Game {
         const falloff = damageAtRange(weapon, hit.t) / weapon.damage;
         const dmg = weapon.damage * falloff * (hit.part ? hit.part.mult : 1);
         const entry = hits.get(hit.player.id) || {
-          player: hit.player, amount: 0, headDmg: 0, bodyDmg: 0, dir,
+          player: hit.player, amount: 0, headDmg: 0, bodyDmg: 0, dir, pts: [], headPts: [],
         };
         entry.amount += dmg;
-        if (hit.part && hit.part.name === 'head') entry.headDmg += dmg;
-        else entry.bodyDmg += dmg;
+        const pt = [r2(hit.point.x), r2(hit.point.y), r2(hit.point.z)];
+        if (hit.part && hit.part.name === 'head') {
+          entry.headDmg += dmg;
+          if (entry.headPts.length < 3) entry.headPts.push(pt);
+        } else {
+          entry.bodyDmg += dmg;
+          if (entry.pts.length < 3) entry.pts.push(pt);
+        }
         entry.dir = dir;
         hits.set(hit.player.id, entry);
       }
@@ -1073,9 +1142,10 @@ export class Game {
       const isHead = hit.headDmg > 0 && hit.headDmg >= hit.bodyDmg;
       const wasProtected = !target.alive || Date.now() < target.spawnProtectUntil;
       const hpBefore = target.hp;
-      const killed = this.applyDamage(target, hit.amount, shooter, weapon, isHead, hit.dir);
+      const killed = this.applyDamage(target, hit.amount, shooter, weapon, isHead, hit.dir, origin);
       if (!wasProtected && (killed || target.hp < hpBefore)) botHitLanded = true;
       if (shooter.ws) {
+        const pts = [...hit.headPts, ...hit.pts].slice(0, 3);
         this.sendTo(shooter, {
           t: 'hitmark',
           target: target.id,
@@ -1083,6 +1153,7 @@ export class Game {
           head: isHead,
           kill: killed,
           protected: wasProtected,
+          pts,
         });
       }
     }
@@ -1093,18 +1164,20 @@ export class Game {
     return true;
   }
 
-  applyDamage(target, amount, attacker, weapon, headshot, dir) {
+  applyDamage(target, amount, attacker, weapon, headshot, dir, srcPos = null) {
     if (!target.alive) return false;
     if (Date.now() < target.spawnProtectUntil) return false;
     const dmg = Math.max(1, Math.round(amount));
     target.hp = Math.max(0, target.hp - dmg);
     if (target.ws) {
+      const src = srcPos || (attacker ? this.eyePos(attacker) : null);
       this.sendTo(target, {
         t: 'damage',
         amount: dmg,
         hp: target.hp,
         from: attacker ? attacker.id : null,
         fromName: attacker ? attacker.name : null,
+        src: src ? [r2(src.x), r2(src.y), r2(src.z)] : null,
         dir: dir ? [r2(dir.x), r2(dir.y), r2(dir.z)] : [0, 0, 0],
         weapon: weapon ? weapon.id : null,
       });
@@ -1216,6 +1289,7 @@ export class Game {
     v.lastUpdate = Date.now();
     v.moveBudget = 3.0;
     this.syncOccupant(p);
+    this.resetPosHistory(p, v.lastUpdate);
     this.sendTo(p, { t: 'entered', vehicle: this.vehicleSnapshot(v), seat });
     if (seat === 0) this.sendTo(p, { t: 'control', vid: v.id });
     this.broadcast({ t: 'vehEnter', vid: v.id, player: p.id, seat }, p.id);
@@ -1334,6 +1408,7 @@ export class Game {
     p.airVy = 0;
     p.moveBudget = 1.5;
     p.lastInputAt = Date.now();
+    this.resetPosHistory(p, p.lastInputAt);
     this.sendTo(p, { t: 'exited', pos: spot, vehicle: this.vehicleSnapshot(v) });
     this.broadcast({ t: 'vehExit', vid: v.id, player: p.id });
   }
@@ -1800,6 +1875,7 @@ export class Game {
         p.moving = false;
         p.sprint = false;
       }
+      this.recordPosition(p, now);
     }
 
     this.zoneAcc += dt;

@@ -37,25 +37,25 @@ export const WEAPONS = {
     name: 'Pompalı Tüfek',
     shortName: 'P-12',
     className: 'Baskın Birliği',
-    classBadge: '8 SAÇMA',
+    classBadge: '9 SAÇMA',
     slot: 2,
-    description: 'Yakın mesafede yıkıcı. 8 saçma, tek isabetle iki düşmanı devirebilir.',
-    damage: 14,
+    description: 'Yakın mesafede yıkıcı. 9 saçma, kısa menzilde tek atışta devirebilir.',
+    damage: 16,
     headMultiplier: 1.5,
     limbMultiplier: 0.8,
-    pellets: 8,
+    pellets: 9,
     rpm: 78,
     magSize: 6,
     reserve: 36,
     reloadTime: 2.5,
-    spreadHip: 0.052,
-    spreadAim: 0.042,
-    spreadMove: 0.02,
+    spreadHip: 0.032,
+    spreadAim: 0.024,
+    spreadMove: 0.009,
     recoil: 0.075,
-    range: 52,
-    falloffStart: 14,
-    falloffEnd: 42,
-    falloffMin: 0.28,
+    range: 45,
+    falloffStart: 10,
+    falloffEnd: 32,
+    falloffMin: 0.22,
     auto: false,
     adsFov: 64,
     scope: false,
@@ -187,6 +187,84 @@ export function damageAtRange(weapon, distance) {
   if (distance >= weapon.falloffEnd) return weapon.damage * weapon.falloffMin;
   const t = (distance - weapon.falloffStart) / (weapon.falloffEnd - weapon.falloffStart);
   return weapon.damage * (1 - t * (1 - weapon.falloffMin));
+}
+
+export function sanitizeSeed(seed) {
+  return (typeof seed === 'number' && Number.isFinite(seed))
+    ? (seed >>> 0)
+    : ((Math.random() * 0x100000000) >>> 0);
+}
+
+export function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// İstemci ve sunucu aynı tohumla özdeş saçma/mermi yönlerini üretir.
+export function pelletDirs(dir, spread, pellets = 1, seed = 0) {
+  const len = Math.hypot(dir.x, dir.y, dir.z);
+  const bx = len > 1e-6 ? dir.x / len : 0;
+  const by = len > 1e-6 ? dir.y / len : 0;
+  const bz = len > 1e-6 ? dir.z / len : 1;
+  const count = Math.max(1, Math.floor(pellets) || 1);
+  const out = new Array(count);
+  if (spread <= 0) {
+    for (let i = 0; i < count; i++) out[i] = { x: bx, y: by, z: bz };
+    return out;
+  }
+  const upX = Math.abs(by) > 0.98 ? 1 : 0;
+  const upY = Math.abs(by) > 0.98 ? 0 : 1;
+  let rx = -bz * upY;
+  let ry = bz * upX;
+  let rz = bx * upY - by * upX;
+  const rl = Math.hypot(rx, ry, rz) || 1;
+  rx /= rl;
+  ry /= rl;
+  rz /= rl;
+  const ux = ry * bz - rz * by;
+  const uy = rz * bx - rx * bz;
+  const uz = rx * by - ry * bx;
+  const rng = mulberry32(seed >>> 0);
+  for (let i = 0; i < count; i++) {
+    const a = rng() * Math.PI * 2;
+    const r = Math.sqrt(rng()) * spread;
+    const ca = Math.cos(a) * r;
+    const sa = Math.sin(a) * r;
+    const x = bx + rx * ca + ux * sa;
+    const y = by + ry * ca + uy * sa;
+    const z = bz + rz * ca + uz * sa;
+    const nl = Math.hypot(x, y, z) || 1;
+    out[i] = { x: x / nl, y: y / nl, z: z / nl };
+  }
+  return out;
+}
+
+// Oyuncu görsel modeliyle hizalı vuruş küreleri (ayakta, çömelme, araçta oturma).
+export function playerHitParts(y, crouch, seated, headMult = 1, limbMult = 1, extraR = 0) {
+  if (seated) {
+    return [
+      { y: y + 0.89, r: 0.27 + extraR, name: 'head', mult: headMult },
+      { y: y + 0.37, r: 0.38 + extraR, name: 'torso', mult: 1 },
+      { y: y - 0.02, r: 0.32 + extraR, name: 'legs', mult: limbMult },
+    ];
+  }
+  if (crouch) {
+    return [
+      { y: y + 1.31, r: 0.27 + extraR, name: 'head', mult: headMult },
+      { y: y + 0.84, r: 0.38 + extraR, name: 'torso', mult: 1 },
+      { y: y + 0.36, r: 0.34 + extraR, name: 'legs', mult: limbMult },
+    ];
+  }
+  return [
+    { y: y + 1.66, r: 0.27 + extraR, name: 'head', mult: headMult },
+    { y: y + 1.10, r: 0.38 + extraR, name: 'torso', mult: 1 },
+    { y: y + 0.50, r: 0.34 + extraR, name: 'legs', mult: limbMult },
+  ];
 }
 
 // Oyuncu yalnızca seçtiği ana silahı (Slot 1) ve varsayılan uzun bıçağı (Slot 2) taşır.

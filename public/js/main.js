@@ -1,11 +1,11 @@
 // Island Front istemcisi: sahne, yerel fizik, 1./3. şahıs kamera, silah hotbar, araçlar ve ağ akışı.
 import * as THREE from '/vendor/three.module.js';
-import { PLAYER, TEAMS, WORLD, MATCH, clamp } from '/shared/config.js';
+import { NET, PLAYER, TEAMS, WORLD, MATCH, clamp } from '/shared/config.js';
 import {
   heightAt, slopeAt, queryObstacles, OBSTACLE_HASH,
   resolveObstacleCollisions, raySphere, terrainRay, rayObstacle,
 } from '/shared/map.js';
-import { WEAPONS, WEAPON_ORDER, weaponFor, KNIFE_SPEED_MULT } from '/shared/weapons.js';
+import { WEAPONS, WEAPON_ORDER, weaponFor, KNIFE_SPEED_MULT, pelletDirs, playerHitParts } from '/shared/weapons.js';
 import { World } from './world.js';
 import { loadTextureLibrary } from './textures.js';
 import { CharacterManager } from './characters.js';
@@ -37,27 +37,9 @@ const _shootDir = new THREE.Vector3();
 const _shootOrigin = new THREE.Vector3();
 const _camTarget = new THREE.Vector3();
 
-function localSpreadDir(dir, spread) {
-  if (spread <= 0) return dir.clone();
-  const upX = Math.abs(dir.y) > 0.98 ? 1 : 0;
-  const upY = Math.abs(dir.y) > 0.98 ? 0 : 1;
-  let rx = -dir.z * upY;
-  let ry = dir.z * upX;
-  let rz = dir.x * upY - dir.y * upX;
-  const rl = Math.hypot(rx, ry, rz) || 1;
-  rx /= rl;
-  ry /= rl;
-  rz /= rl;
-  const ux = ry * dir.z - rz * dir.y;
-  const uy = rz * dir.x - rx * dir.z;
-  const uz = rx * dir.y - ry * dir.x;
-  const a = Math.random() * Math.PI * 2;
-  const r = Math.sqrt(Math.random()) * spread;
-  return new THREE.Vector3(
-    dir.x + (rx * Math.cos(a) + ux * Math.sin(a)) * r,
-    dir.y + (ry * Math.cos(a) + uy * Math.sin(a)) * r,
-    dir.z + (rz * Math.cos(a) + uz * Math.sin(a)) * r,
-  ).normalize();
+function localSpreadDir(dir, spread, seed = 0) {
+  const d = pelletDirs(dir, spread, 1, seed)[0];
+  return new THREE.Vector3(d.x, d.y, d.z);
 }
 
 export class Game {
@@ -851,14 +833,47 @@ export class Game {
 
   onHitmark(m) {
     const blocked = !!m.protected;
-    this.hud.showHitmark(!!m.head && !blocked, !!m.kill, blocked, m.amount || 0);
-    if (!blocked) this.audio.hit(!!m.head);
+    const head = !!m.head && !blocked;
+    const kill = !!m.kill;
+    const amount = m.amount || 0;
+    this.hud.showHitmark(head, kill, blocked, amount);
+    let pts = Array.isArray(m.pts) && m.pts.length > 0 ? m.pts : null;
+    if (!pts && m.target && this.snapshot?.players) {
+      const p = this.snapshot.players.find((pl) => pl.id === m.target);
+      if (p) {
+        const hy = p.crouch ? (head ? 1.26 : 0.84) : (head ? 1.62 : 1.08);
+        pts = [[p.x, p.y + hy, p.z]];
+      }
+    }
+    if (pts) {
+      this.hud.addWorldHitTags(pts, head, kill, blocked);
+      if (!blocked) {
+        if (kill) {
+          this.weapons.spawnKillBurst(pts[0], m.target || null);
+        } else {
+          const maxConfirm = Math.min(pts.length, 2);
+          for (let i = 0; i < maxConfirm; i++) {
+            this.weapons.spawnBloodConfirm(pts[i], head);
+          }
+        }
+      }
+    }
+    if (!blocked) this.audio.hit(head);
+    else this.audio.hitBlocked();
   }
 
   onDamage(m) {
     if (this.you) this.you.hp = m.hp;
-    if (m.from) this.hud.spotEnemy(m.from, 4000);
-    this.hud.showDamage(m.amount, m.dir, this.yaw);
+    const attackerId = typeof m.from === 'string' ? m.from : null;
+    if (attackerId) this.hud.spotEnemy(attackerId, 4000);
+    let srcPos = Array.isArray(m.src) && m.src.length >= 3
+      ? m.src
+      : (Array.isArray(m.from) && m.from.length >= 3 ? m.from : null);
+    if (!srcPos && attackerId && this.snapshot?.players) {
+      const p = this.snapshot.players.find((pl) => pl.id === attackerId);
+      if (p) srcPos = [p.x, p.y + 1.4, p.z];
+    }
+    this.hud.showDamage(m.amount, m.dir, this.yaw, srcPos, this.localPos);
     this.audio.hurt();
   }
 
@@ -911,7 +926,7 @@ export class Game {
     this.hud.setInteractHint('');
     this.hud.toggleScoreboard(false);
     this.input.unlock();
-    this.audio.hurt();
+    this.audio.death();
   }
 
   onKill(m) {
@@ -923,6 +938,13 @@ export class Game {
       killerTeam: killer ? killer.team : m.killerTeam,
       victimTeam: victim ? victim.team : m.victimTeam,
     });
+    if (victim && this.camera) {
+      const vy = victim.crouch ? 0.9 : 1.15;
+      const dist = Math.hypot(victim.x - this.camera.position.x, victim.y + vy - this.camera.position.y, victim.z - this.camera.position.z);
+      if (dist < 110) {
+        this.weapons.spawnKillBurst([victim.x, victim.y + vy, victim.z], m.victim);
+      }
+    }
     if (m.killer === this.localId) this.audio.kill();
   }
 
@@ -1652,13 +1674,27 @@ export class Game {
         if (len > 0.35) _shootDir.set(dx / len, dy / len, dz / len);
       }
     }
-    this.net.send({ t: 'shoot', dx: _shootDir.x, dy: _shootDir.y, dz: _shootDir.z });
+    const seed = (Math.random() * 0x100000000) >>> 0;
+    const viewTime = (this.snapshot && Number.isFinite(this.snapshot.now))
+      ? Math.round(this.snapshot.now - NET.interpDelayMs)
+      : undefined;
+    const shootMsg = {
+      t: 'shoot',
+      dx: _shootDir.x,
+      dy: _shootDir.y,
+      dz: _shootDir.z,
+      seed,
+      rtt: Math.max(0, Math.round(this.net.ping || 0)),
+    };
+    if (viewTime !== undefined) shootMsg.viewTime = viewTime;
+    this.net.send(shootMsg);
 
     const spread = this.computeSpread();
+    const dirs = pelletDirs(_shootDir, spread, weapon.pellets, seed);
     const hits = [];
-    for (let i = 0; i < weapon.pellets; i++) {
-      const pDir = weapon.pellets > 1 ? localSpreadDir(_shootDir, spread) : _shootDir;
-      hits.push(this.traceLocalShot(_shootOrigin, pDir, weapon.range, weapon.melee ? 0.36 : 0));
+    const extraR = weapon.melee ? 0.36 : 0;
+    for (let i = 0; i < dirs.length; i++) {
+      hits.push(this.traceLocalShot(_shootOrigin, dirs[i], weapon.range, extraR));
     }
     this.weapons.localShot(this.weaponId, _shootDir, _shootOrigin, hits, hits[0]?.type || 'world');
     this.attackPulse = 1.0;
@@ -1691,17 +1727,7 @@ export class Game {
     const myTeam = this.localTeam();
     for (const p of players) {
       if (p.id === this.localId || !p.alive || p.team === myTeam) continue;
-      const parts = p.crouch
-        ? [
-          { y: p.y + 1.26, r: 0.26 + extraR },
-          { y: p.y + 0.84, r: 0.38 + extraR },
-          { y: p.y + 0.38, r: 0.34 + extraR },
-        ]
-        : [
-          { y: p.y + 1.62, r: 0.26 + extraR },
-          { y: p.y + 1.08, r: 0.38 + extraR },
-          { y: p.y + 0.52, r: 0.34 + extraR },
-        ];
+      const parts = playerHitParts(p.y, !!p.crouch, !!p.veh, 1, 1, extraR);
       for (const part of parts) {
         const t = raySphere(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, p.x, part.y, p.z, part.r, bestT);
         if (t !== null && t < bestT) {
@@ -2090,6 +2116,7 @@ export class Game {
     if (this.you) this.hud.update(dt, this.buildHudState());
 
     this.renderScene(dt);
+    this.hud.updateWorldHitTags(dt, this.camera);
     this.input.endFrame();
   }
 }

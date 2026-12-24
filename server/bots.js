@@ -755,10 +755,10 @@ function botCombat(game, bot, enemy, now, dt) {
   bot.aim = true;
   bot.crouch = !!bot.reloadingUntil || dist > 38;
 
-  // Av tüfeği 52 m menzilli, saçılma 42 m'ye dek düşüyor: 40 m'ye kadar ateş
-  // eder, 24 m üstünde yan kaçmak yerine hedefe kapanır. Bıçak da yakın mesafe silahıdır.
+  // Av tüfeği 45 m menzilli, düşüş 32 m'de biter: 32 m'ye kadar ateş eder,
+  // 24 m üstünde yan kaçmak yerine hedefe kapanır. Bıçak da yakın mesafe silahıdır.
   const inRange = weapon.melee ? dist <= 3.0
-    : weapon.id === 'shotgun' ? dist <= 40 : weapon.id === 'sniper' ? dist >= 16 : true;
+    : weapon.id === 'shotgun' ? dist <= 32 : weapon.id === 'sniper' ? dist >= 16 : true;
   const hasAmmo = bot.ammo > 0 || bot.reserve > 0;
   const reloading = bot.reloadingUntil && now < bot.reloadingUntil;
   const readyAt = Math.max(bot.reactionUntil, bot.nextShotAt);

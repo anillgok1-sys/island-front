@@ -12,6 +12,10 @@ export const NET = {
   snapshotHz: 12,
   botHz: 10,
   zoneHz: 10,
+  // İstemci uzak oyuncuları 1 - exp(-13 * dt) ile yumuşatır (~77 ms gecikme).
+  interpDelayMs: 77,
+  maxLagCompMs: 250,
+  historyMs: 1000,
 };
 
 export const MATCH = {
