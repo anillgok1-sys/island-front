@@ -51,7 +51,7 @@ export const PLAYER = {
   spawnProtect: 2.5,
   stepHeight: 0.55,
   slopeLimit: 0.62,
-  aimSettle: 0.18,
+  aimSettle: 0.04,
 };
 
 export const TEAMS = {

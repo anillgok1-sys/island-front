@@ -1068,8 +1068,8 @@ export class HUD {
     this.updateCapture(state.localPos, team, !!y.inVeh);
 
     // Crosshair
-    const spread = state.spread || 7;
-    const gapPx = `${Math.round(clamp(4 + spread * 60, 4, 26))}px`;
+    const spread = Number.isFinite(state.spread) ? state.spread : 0.01;
+    const gapPx = `${Math.round(clamp(3 + spread * 240, 3, 22))}px`;
     if (c.gapPx !== gapPx) {
       c.gapPx = gapPx;
       this.el.crosshair.style.setProperty('--gap', gapPx);

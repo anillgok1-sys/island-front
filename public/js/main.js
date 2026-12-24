@@ -5,7 +5,9 @@ import {
   heightAt, slopeAt, queryObstacles, OBSTACLE_HASH,
   resolveObstacleCollisions, raySphere, terrainRay, rayObstacle,
 } from '/shared/map.js';
-import { WEAPONS, WEAPON_ORDER, weaponFor, KNIFE_SPEED_MULT, pelletDirs, playerHitParts } from '/shared/weapons.js';
+import {
+  WEAPONS, WEAPON_ORDER, weaponFor, computeWeaponSpread, KNIFE_SPEED_MULT, pelletDirs, playerHitParts,
+} from '/shared/weapons.js';
 import { World } from './world.js';
 import { loadTextureLibrary } from './textures.js';
 import { CharacterManager } from './characters.js';
@@ -136,6 +138,8 @@ export class Game {
     this.simAcc = 0;
     this.simJump = false;
     this.simFire = false;
+    this.fireBuffer = 0;
+    this.lastInputSentAt = 0;
     this.shadowFrame = 0;
     this.swimHintAt = 0;
     this.respawnSentAt = 0;
@@ -754,6 +758,7 @@ export class Game {
     this.recoilYaw = 0;
     this.fireCooldown = 0;
     this.simFire = false;
+    this.fireBuffer = 0;
     this.simJump = false;
     this.weapons.reloadUntil = 0;
     this.inVehicle = null;
@@ -900,6 +905,7 @@ export class Game {
     this.weapons.reloadUntil = 0;
     this.fireCooldown = 0;
     this.simFire = false;
+    this.fireBuffer = 0;
     this.simJump = false;
     if (this.hud.chatOpen) {
       this.hud.chatOpen = false;
@@ -1420,7 +1426,9 @@ export class Game {
     const groundHere = heightAt(this.localPos.x, this.localPos.z);
     this.swimming = groundHere < WORLD.waterLevel - 0.9 && this.localPos.y < WORLD.waterLevel + 0.55;
     this.crouching = crouchHeld && !this.swimming;
-    this.sprinting = (input.down('ShiftLeft') || this.autoRun) && forward > 0 && !this.crouching && !this.swimming;
+    // Nişan alırken (sağ tık) depar otomatik yürüyüşe geçer; böylece ADS kesilmez.
+    this.sprinting = (input.down('ShiftLeft') || this.autoRun)
+      && forward > 0 && !this.crouching && !this.swimming && !this.aiming;
 
     const speedMult = this.weaponId === 'knife' ? KNIFE_SPEED_MULT : 1.0;
     const maxSpeed = (this.swimming
@@ -1587,9 +1595,9 @@ export class Game {
     const wantScope = wantAim && weapon.scope && !this.you.reloading;
     const prevAim = this.aiming;
     this.aiming = wantAim;
-    // Etkin nişan (dağılımı gerçekten daraltan) sabit durma süresi ister; sunucu
-    // aynı kuralı aimSettle ile uygular.
-    if (this.aiming && !this.sprinting && !this.swimming) this.aimHeld += dt;
+    // Etkin nişan (dağılımı daraltan) kısa bir aimSettle süresiyle oturur;
+    // nişan alırken sprint otomatik yürüyüşe indiği için ADS hiç bloklanmaz.
+    if (this.aiming && !this.swimming) this.aimHeld += dt;
     else this.aimHeld = 0;
     if (prevAim && !this.aiming) this.aimHeld = 0;
     this.scoped = wantScope;
@@ -1623,19 +1631,23 @@ export class Game {
     if (!this.you || !this.alive || this.matchOver) return;
     if (this.isBoatDriver()) return;
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
+    if (this.fireBuffer > 0) this.fireBuffer = Math.max(0, this.fireBuffer - dt);
     if (this.swimming) {
       if (this.input.leftJust || (this.input.left && performance.now() - this.swimHintAt > 2500)) {
         this.swimHintAt = performance.now();
         this.hud.showToast('Suda ateş edilemez.');
       }
+      this.simFire = false;
+      this.fireBuffer = 0;
       return;
     }
     if (this.weapons.reloadUntil && performance.now() < this.weapons.reloadUntil) return;
     const weapon = weaponFor(this.weaponId);
-    const wantsFire = weapon.auto ? this.input.left : this.simFire;
+    const wantsFire = weapon.auto ? this.input.left : (this.simFire || this.fireBuffer > 0);
     if (!wantsFire) return;
-    this.simFire = false;
     if (this.fireCooldown > 0) return;
+    this.simFire = false;
+    this.fireBuffer = 0;
     if (this.you.reloading) return;
     if (!weapon.melee && this.you.ammo <= 0) {
       this.requestReload();
@@ -1674,6 +1686,9 @@ export class Game {
         if (len > 0.35) _shootDir.set(dx / len, dy / len, dz / len);
       }
     }
+    // Koşarken ateş ederken sunucunun 50 ms eski konumdan ışın atmasını önlemek için
+    // atış paketinin hemen önünde güncel konum/nişan girdisini gönder.
+    this.flushInputNow();
     const seed = (Math.random() * 0x100000000) >>> 0;
     const viewTime = (this.snapshot && Number.isFinite(this.snapshot.now))
       ? Math.round(this.snapshot.now - NET.interpDelayMs)
@@ -1866,12 +1881,12 @@ export class Game {
     }
 
     const speed = Math.hypot(this.velocity.x, this.velocity.z);
-    const bobScale = this.aiming ? 0.25 : 1;
+    const bobScale = this.aiming ? 0.15 : 1;
     const bobAmount = this.onGround && !this.swimming
-      ? Math.min(1, speed / PLAYER.walkSpeed) * (this.sprinting ? 0.05 : 0.032) * bobScale
+      ? Math.min(1, speed / PLAYER.walkSpeed) * (this.sprinting ? 0.022 : 0.016) * bobScale
       : 0;
     const bobY = Math.sin(this.bobPhase * 2) * bobAmount;
-    const roll = Math.sin(this.bobPhase) * bobAmount * 0.1;
+    const roll = this.aiming ? 0 : Math.sin(this.bobPhase) * bobAmount * 0.08;
     this.camera.position.set(
       this.localPos.x,
       this.localPos.y + eyeHeight + bobY,
@@ -1881,14 +1896,10 @@ export class Game {
     this.camera.rotation.set(totalPitch, totalYaw, roll);
   }
 
-  sendInput(dt) {
-    this.inputAcc += dt;
-    if (this.inputAcc < 0.05) return;
-    // Artığı taşı: sabit 20 Hz gönderim (30/144 FPS'te hız düşmesin).
-    this.inputAcc = Math.min(this.inputAcc - 0.05, 0.05);
+  emitInputPacket() {
     const speed = Math.hypot(this.velocity.x, this.velocity.z);
-    // Ham nişan durumunu gönder: sunucu aimSettle süresini tek kaynak olarak tutar (çift bekleme yok).
-    const rawAim = !!(this.aiming && !this.sprinting && !this.swimming);
+    const rawAim = !!(this.aiming && !this.swimming);
+    this.lastInputSentAt = performance.now();
     this.net.send({
       t: 'input',
       x: this.localPos.x,
@@ -1906,13 +1917,30 @@ export class Game {
     });
   }
 
+  flushInputNow() {
+    if (!this.joined || !this.alive || this.inVehicle) return;
+    if (performance.now() - this.lastInputSentAt < 32) return;
+    this.inputAcc = 0;
+    this.emitInputPacket();
+  }
+
+  sendInput(dt) {
+    this.inputAcc += dt;
+    if (this.inputAcc < 0.05) return;
+    // Artığı taşı: sabit 20 Hz gönderim (30/144 FPS'te hız düşmesin).
+    this.inputAcc = Math.min(this.inputAcc - 0.05, 0.05);
+    this.emitInputPacket();
+  }
+
   computeSpread() {
     const weapon = weaponFor(this.weaponId);
-    const aimSettled = this.aiming && !this.sprinting
-      && this.aimHeld >= (PLAYER.aimSettle ?? 0.18);
-    return (aimSettled ? weapon.spreadAim : weapon.spreadHip)
-      + (this.moving ? weapon.spreadMove : 0)
-      + (this.sprinting ? 0.025 : 0);
+    const aimSettled = this.aiming && !this.swimming
+      && this.aimHeld >= (PLAYER.aimSettle ?? 0.04);
+    return computeWeaponSpread(weapon, {
+      aimSettled,
+      moving: this.moving,
+      sprint: this.sprinting,
+    });
   }
 
   buildHudState() {
@@ -2031,12 +2059,16 @@ export class Game {
       this.handleLook(mouse);
       this.handleActions();
       if (this.input.pressed('Space')) this.simJump = true;
-      if (this.input.leftJust) this.simFire = true;
+      if (this.input.leftJust) {
+        this.simFire = true;
+        this.fireBuffer = 0.14;
+      }
     } else {
       this.moving = false;
       this.sprinting = false;
       this.crouching = false;
       this.simFire = false;
+      this.fireBuffer = 0;
       this.simJump = false;
     }
 

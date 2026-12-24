@@ -7,7 +7,7 @@ import {
   resolveObstacleCollisions, resolveDockCollision, raySphere, terrainRay, rayObstacle, lineOfSight, seatPosition, createVehicleSpawns,
 } from '../shared/map.js';
 import {
-  WEAPONS, weaponFor, isPrimaryWeapon, damageAtRange, createLoadout, KNIFE_SPEED_MULT,
+  WEAPONS, weaponFor, isPrimaryWeapon, damageAtRange, computeWeaponSpread, createLoadout, KNIFE_SPEED_MULT,
   pelletDirs, sanitizeSeed, playerHitParts,
 } from '../shared/weapons.js';
 import { botTick, createBotPlayer, resetBot, redistributeBotRoles } from './bots.js';
@@ -1085,12 +1085,14 @@ export class Game {
     shooter.lastShotAt = now;
     shooter.spawnProtectUntil = 0;
     const origin = this.eyePos(shooter);
-    const movingPenalty = shooter.moving ? weapon.spreadMove : 0;
     const aimSettled = !!shooter.aim
-      && (now - (shooter.aimSince || 0) >= PLAYER.aimSettle * 1000)
-      && !shooter.sprint;
+      && (now - (shooter.aimSince || 0) >= PLAYER.aimSettle * 1000);
     shooter.aimSettled = aimSettled;
-    const baseSpread = (aimSettled ? weapon.spreadAim : weapon.spreadHip) + movingPenalty + (shooter.sprint ? 0.025 : 0);
+    const baseSpread = computeWeaponSpread(weapon, {
+      aimSettled,
+      moving: !!shooter.moving,
+      sprint: !!shooter.sprint,
+    });
     const seed = sanitizeSeed(opts.seed);
     const rewindTime = typeof opts.rewindTime === 'number' && Number.isFinite(opts.rewindTime) ? opts.rewindTime : null;
     const dirs = pelletDirs(baseDir, baseSpread, weapon.pellets, seed);

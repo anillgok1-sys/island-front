@@ -347,3 +347,50 @@ test('Vuruş kutuları: çömelme ve araçta oturma yüksekliği karakter modeli
   const missOldFloating = game.traceShot(origin, directionTo(origin, target.x, target.y + 1.62, target.z), pistol.range, shooter);
   assert.notEqual(missOldFloating.type, 'player', 'Oturan sürücü üstündeki boşluk vurulmamalı');
 });
+
+test('Koşarak ateş: tüm silahlarda koşma/yürüme sırasında hedef güvenilir biçimde vurulur', () => {
+  const game = newGame();
+  const village = ZONES.find((z) => z.id === 'village');
+
+  const cases = [
+    { id: 'pistol', dist: 24, sprint: true, aim: false, minRate: 0.90 },
+    { id: 'lmg', dist: 24, sprint: true, aim: false, minRate: 0.75 },
+    { id: 'shotgun', dist: 10, sprint: true, aim: false, minRate: 0.95 },
+    { id: 'sniper', dist: 65, sprint: false, aim: true, minRate: 0.90 },
+  ];
+
+  for (const c of cases) {
+    const ws1 = join(game, `Kosan_${c.id}`, 'blue', c.id);
+    const ws2 = join(game, `Hedef_${c.id}`, 'red', 'pistol');
+    removeBots(game);
+    const shooter = ws1.player;
+    const target = ws2.player;
+
+    const trials = 30;
+    let hits = 0;
+    const w = weaponFor(c.id);
+    for (let i = 0; i < trials; i++) {
+      standAt(shooter, village.x - 10, village.z);
+      standAt(target, village.x - 10 + c.dist, village.z);
+      shooter.ammo = w.magSize;
+      shooter.reloadingUntil = 0;
+      shooter.lastShotAt = 0;
+      shooter.moving = true;
+      shooter.sprint = c.sprint;
+      shooter.aim = c.aim;
+      shooter.aimSince = c.aim ? Date.now() - 500 : 0;
+      const origin = game.eyePos(shooter);
+      const dir = directionTo(origin, target.x, target.y + 1.12, target.z);
+      const hpBefore = target.hp;
+      game.fireWeapon(shooter, dir, { seed: 7000 + i * 197 });
+      if (target.hp < hpBefore || !target.alive) hits++;
+    }
+    const rate = hits / trials;
+    assert.ok(
+      rate >= c.minRate,
+      `${c.id} koşarak/hareketli isabet oranı çok düşük: ${(rate * 100).toFixed(0)}% (hedef >= ${(c.minRate * 100).toFixed(0)}%)`,
+    );
+    game.removePlayer(shooter.id, false);
+    game.removePlayer(target.id, false);
+  }
+});

@@ -16,10 +16,10 @@ export const WEAPONS = {
     magSize: 12,
     reserve: 72,
     reloadTime: 1.45,
-    spreadHip: 0.014,
-    spreadAim: 0.004,
-    spreadMove: 0.018,
-    recoil: 0.022,
+    spreadHip: 0.005,
+    spreadAim: 0.0015,
+    spreadMove: 0.004,
+    recoil: 0.014,
     range: 180,
     falloffStart: 55,
     falloffEnd: 140,
@@ -48,10 +48,10 @@ export const WEAPONS = {
     magSize: 6,
     reserve: 36,
     reloadTime: 2.5,
-    spreadHip: 0.032,
+    spreadHip: 0.034,
     spreadAim: 0.024,
-    spreadMove: 0.009,
-    recoil: 0.075,
+    spreadMove: 0.005,
+    recoil: 0.034,
     range: 45,
     falloffStart: 10,
     falloffEnd: 32,
@@ -80,10 +80,10 @@ export const WEAPONS = {
     magSize: 5,
     reserve: 25,
     reloadTime: 3,
-    spreadHip: 0.06,
-    spreadAim: 0.0004,
-    spreadMove: 0.08,
-    recoil: 0.028,
+    spreadHip: 0.018,
+    spreadAim: 0.0003,
+    spreadMove: 0.008,
+    recoil: 0.022,
     range: 650,
     falloffStart: 300,
     falloffEnd: 650,
@@ -112,10 +112,10 @@ export const WEAPONS = {
     magSize: 60,
     reserve: 180,
     reloadTime: 3.6,
-    spreadHip: 0.036,
-    spreadAim: 0.017,
-    spreadMove: 0.03,
-    recoil: 0.012,
+    spreadHip: 0.010,
+    spreadAim: 0.0045,
+    spreadMove: 0.006,
+    recoil: 0.0075,
     range: 260,
     falloffStart: 70,
     falloffEnd: 220,
@@ -189,6 +189,16 @@ export function damageAtRange(weapon, distance) {
   return weapon.damage * (1 - t * (1 - weapon.falloffMin));
 }
 
+// Sunucu ve istemcinin tek kaynaktan kullandığı koşarak/nişanla dağılım hesabı.
+export function computeWeaponSpread(weapon, { aimSettled = false, moving = false, sprint = false } = {}) {
+  if (!weapon || weapon.melee) return 0;
+  const base = aimSettled ? weapon.spreadAim : weapon.spreadHip;
+  const moveMul = aimSettled ? 0.35 : 1.0;
+  const moveAdd = moving ? weapon.spreadMove * moveMul : 0;
+  const sprintAdd = (sprint && !aimSettled) ? 0.003 : 0;
+  return base + moveAdd + sprintAdd;
+}
+
 export function sanitizeSeed(seed) {
   return (typeof seed === 'number' && Number.isFinite(seed))
     ? (seed >>> 0)
@@ -244,26 +254,26 @@ export function pelletDirs(dir, spread, pellets = 1, seed = 0) {
   return out;
 }
 
-// Oyuncu görsel modeliyle hizalı vuruş küreleri (ayakta, çömelme, araçta oturma).
+// Oyuncu görsel modeliyle (omuz+kol silüeti dahil) hizalı vuruş küreleri.
 export function playerHitParts(y, crouch, seated, headMult = 1, limbMult = 1, extraR = 0) {
   if (seated) {
     return [
-      { y: y + 0.89, r: 0.27 + extraR, name: 'head', mult: headMult },
-      { y: y + 0.37, r: 0.38 + extraR, name: 'torso', mult: 1 },
-      { y: y - 0.02, r: 0.32 + extraR, name: 'legs', mult: limbMult },
+      { y: y + 0.89, r: 0.31 + extraR, name: 'head', mult: headMult },
+      { y: y + 0.37, r: 0.46 + extraR, name: 'torso', mult: 1 },
+      { y: y - 0.02, r: 0.36 + extraR, name: 'legs', mult: limbMult },
     ];
   }
   if (crouch) {
     return [
-      { y: y + 1.31, r: 0.27 + extraR, name: 'head', mult: headMult },
-      { y: y + 0.84, r: 0.38 + extraR, name: 'torso', mult: 1 },
-      { y: y + 0.36, r: 0.34 + extraR, name: 'legs', mult: limbMult },
+      { y: y + 1.31, r: 0.31 + extraR, name: 'head', mult: headMult },
+      { y: y + 0.84, r: 0.46 + extraR, name: 'torso', mult: 1 },
+      { y: y + 0.36, r: 0.38 + extraR, name: 'legs', mult: limbMult },
     ];
   }
   return [
-    { y: y + 1.66, r: 0.27 + extraR, name: 'head', mult: headMult },
-    { y: y + 1.10, r: 0.38 + extraR, name: 'torso', mult: 1 },
-    { y: y + 0.50, r: 0.34 + extraR, name: 'legs', mult: limbMult },
+    { y: y + 1.66, r: 0.31 + extraR, name: 'head', mult: headMult },
+    { y: y + 1.12, r: 0.46 + extraR, name: 'torso', mult: 1 },
+    { y: y + 0.50, r: 0.40 + extraR, name: 'legs', mult: limbMult },
   ];
 }
 
