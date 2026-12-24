@@ -1,65 +1,268 @@
-// Amerikan Special Forces (Özel Kuvvetler) operatör modelleri, silah tutuşu ve animasyonları.
+// Redcoats tarzı heykelsi düşük poligonlu asker modelleri, yüksek kontrastlı takımlar ve animasyonlar.
 import * as THREE from '/vendor/three.module.js';
 import { TEAMS, clamp } from '/shared/config.js';
 
-// Paylaşılan geometriler
+// Geometriye vertex rengi (linear) atayıp non-indexed hale getirir.
+function colorizeGeo(geo, hex) {
+  const g = geo.index ? geo.toNonIndexed() : geo.clone();
+  g.computeVertexNormals();
+  const c = new THREE.Color(hex);
+  const count = g.attributes.position.count;
+  const cols = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    cols[i * 3] = c.r;
+    cols[i * 3 + 1] = c.g;
+    cols[i * 3 + 2] = c.b;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  geo.dispose();
+  return g;
+}
+
+// Birden çok vertex-renkli parçayı tek BufferGeometry'de birleştirir (draw call düşürür).
+function mergeColoredParts(parts) {
+  let total = 0;
+  for (const p of parts) total += p.attributes.position.count;
+  const pos = new Float32Array(total * 3);
+  const nor = new Float32Array(total * 3);
+  const col = new Float32Array(total * 3);
+  let off = 0;
+  for (const p of parts) {
+    const cnt = p.attributes.position.count;
+    pos.set(p.attributes.position.array, off * 3);
+    if (p.attributes.normal) nor.set(p.attributes.normal.array, off * 3);
+    if (p.attributes.color) {
+      col.set(p.attributes.color.array, off * 3);
+    } else {
+      for (let i = 0; i < cnt * 3; i++) col[off * 3 + i] = 1;
+    }
+    off += cnt;
+    p.dispose();
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  out.computeBoundingSphere();
+  return out;
+}
+
+// Atletik omuzlu, dar belli askeri ceket gövdesi (kutu yerine pürüzsüz LatheGeometry).
+function createTunicGeo() {
+  const pts = [
+    new THREE.Vector2(0.01, 0.94),
+    new THREE.Vector2(0.195, 0.94),
+    new THREE.Vector2(0.205, 1.02),
+    new THREE.Vector2(0.232, 1.15),
+    new THREE.Vector2(0.268, 1.29),
+    new THREE.Vector2(0.285, 1.38),
+    new THREE.Vector2(0.242, 1.455),
+    new THREE.Vector2(0.115, 1.49),
+    new THREE.Vector2(0.01, 1.49),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 12);
+  geo.scale(1.06, 1.0, 0.68);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    // Göğüs bölgesine doğal hacim ve belirgin ön-arka ayrımı.
+    if (z > 0 && y > 1.14 && y < 1.42) {
+      const k = Math.sin(((y - 1.14) / 0.28) * Math.PI);
+      pos.setZ(i, z + 0.022 * k);
+    }
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// Bel altından dökülen hafif geniş askeri ceket eteği (Redcoats silüeti).
+function createCoatSkirtGeo() {
+  const pts = [
+    new THREE.Vector2(0.20, 0.98),
+    new THREE.Vector2(0.214, 0.90),
+    new THREE.Vector2(0.236, 0.80),
+    new THREE.Vector2(0.244, 0.72),
+    new THREE.Vector2(0.18, 0.72),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 12);
+  geo.scale(1.06, 1.0, 0.71);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// Kavisli gövdeye tam oturan çapraz göğüs/sırt askısı (bandolier / X-harness).
+function createCrossStrapGeo(side, zSign) {
+  const pts = [];
+  for (let i = 0; i <= 8; i++) {
+    const t = i / 8;
+    const x = side * (-0.195 + t * 0.375);
+    const y = 1.445 - t * 0.485;
+    // Lathe profil yarıçapını yaklaşık takip ederek askıyı kumaşa sıfır boşlukla yapıştır.
+    const chestBump = Math.sin(t * Math.PI) * 0.055;
+    const baseZ = 0.145 + chestBump;
+    const frontFull = (zSign > 0 && y > 1.14 && y < 1.42) ? 0.022 * Math.sin(((y - 1.14) / 0.28) * Math.PI) : 0;
+    const rxCurve = Math.sqrt(Math.max(0.25, 1 - (x / 0.31) * (x / 0.31)));
+    const z = zSign * (baseZ * rxCurve + frontFull + 0.015);
+    pts.push(new THREE.Vector3(x, y, z));
+  }
+  const curve = new THREE.CatmullRomCurve3(pts);
+  const geo = new THREE.TubeGeometry(curve, 10, 0.024, 5, false);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// Yuvarlatılmış bel kemeri.
+function createBeltGeo() {
+  const geo = new THREE.TorusGeometry(0.205, 0.032, 6, 14);
+  geo.rotateX(Math.PI / 2);
+  geo.scale(1.08, 1.35, 0.75);
+  geo.translate(0, 0.955, 0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// Yuvarlatılmış kask siperlik / taktik gözlük çerçevesi ve camı.
+function createVisorArcGeo(radius, height, arcHalf, yCenter) {
+  const geo = new THREE.CylinderGeometry(radius, radius * 1.02, height, 12, 1, true, -arcHalf, arcHalf * 2);
+  geo.translate(0, yCenter, 0.02);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// Yuvarlatılmış saha sırt çantası.
+function createPackGeo() {
+  const pack = new THREE.SphereGeometry(0.185, 10, 8);
+  pack.scale(1.02, 1.24, 0.56);
+  pack.translate(0, 1.20, -0.235);
+  pack.computeVertexNormals();
+  return pack;
+}
+
+// Ortak heykelsi geometriler (bir kez üretilir ve tüm askerlerde paylaşılır).
 const GEO = {
-  torso: new THREE.BoxGeometry(0.58, 0.7, 0.34),
-  plateFront: new THREE.BoxGeometry(0.52, 0.46, 0.08),
-  plateBack: new THREE.BoxGeometry(0.5, 0.46, 0.08),
-  cummerbund: new THREE.BoxGeometry(0.62, 0.2, 0.38),
-  teamPanelF: new THREE.BoxGeometry(0.34, 0.14, 0.02),
-  teamPanelB: new THREE.BoxGeometry(0.34, 0.16, 0.02),
-  collar: new THREE.CylinderGeometry(0.18, 0.22, 0.12, 10),
-  hips: new THREE.BoxGeometry(0.5, 0.24, 0.32),
-  belt: new THREE.BoxGeometry(0.54, 0.11, 0.36),
-  upperArm: new THREE.BoxGeometry(0.18, 0.34, 0.18),
-  armBand: new THREE.BoxGeometry(0.195, 0.12, 0.195),
-  foreArm: new THREE.BoxGeometry(0.15, 0.32, 0.15),
-  thigh: new THREE.BoxGeometry(0.21, 0.38, 0.22),
-  holster: new THREE.BoxGeometry(0.08, 0.2, 0.14),
-  kneePad: new THREE.BoxGeometry(0.18, 0.13, 0.08),
-  shin: new THREE.BoxGeometry(0.18, 0.36, 0.19),
-  head: new THREE.SphereGeometry(0.21, 12, 10),
-  balaclava: new THREE.SphereGeometry(0.216, 12, 10),
-  gogglesFrame: new THREE.BoxGeometry(0.32, 0.11, 0.12),
-  gogglesLens: new THREE.BoxGeometry(0.29, 0.08, 0.03),
-  helmet: new THREE.SphereGeometry(0.245, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
-  helmetRim: new THREE.BoxGeometry(0.46, 0.05, 0.44),
-  helmetPatch: new THREE.BoxGeometry(0.02, 0.08, 0.16),
-  nvgMount: new THREE.BoxGeometry(0.1, 0.09, 0.08),
-  nvgBridge: new THREE.BoxGeometry(0.28, 0.04, 0.06),
-  nvgTube: new THREE.CylinderGeometry(0.032, 0.036, 0.13, 8),
-  nvgLens: new THREE.CylinderGeometry(0.028, 0.028, 0.02, 8),
-  earCup: new THREE.CylinderGeometry(0.065, 0.065, 0.045, 10),
-  backpack: new THREE.BoxGeometry(0.42, 0.48, 0.22),
-  radioBox: new THREE.BoxGeometry(0.12, 0.22, 0.09),
-  antenna: new THREE.CylinderGeometry(0.008, 0.014, 0.58, 6),
-  pouch: new THREE.BoxGeometry(0.13, 0.18, 0.08),
-  shoulderPad: new THREE.BoxGeometry(0.22, 0.11, 0.23),
-  boot: new THREE.BoxGeometry(0.2, 0.17, 0.31),
-  hand: new THREE.SphereGeometry(0.095, 8, 6),
+  tunic: createTunicGeo(),
+  coatSkirt: createCoatSkirtGeo(),
+  collar: new THREE.CylinderGeometry(0.116, 0.145, 0.095, 10),
+  belt: createBeltGeo(),
+  strapF1: createCrossStrapGeo(1, 1),
+  strapF2: createCrossStrapGeo(-1, 1),
+  strapB1: createCrossStrapGeo(1, -1),
+  strapB2: createCrossStrapGeo(-1, -1),
+  buckle: new THREE.CylinderGeometry(0.036, 0.036, 0.024, 8),
+  pelvis: new THREE.SphereGeometry(0.225, 10, 7),
+  neck: new THREE.CylinderGeometry(0.070, 0.088, 0.13, 8),
+  head: new THREE.SphereGeometry(0.172, 12, 10),
+  helmet: new THREE.SphereGeometry(0.212, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.54),
+  helmetBand: new THREE.TorusGeometry(0.208, 0.02, 6, 14),
+  goggleFrame: createVisorArcGeo(0.184, 0.088, 0.80, 1.665),
+  goggleLens: createVisorArcGeo(0.190, 0.064, 0.72, 1.665),
+  earCup: new THREE.SphereGeometry(0.056, 8, 6),
+  epaulette: new THREE.SphereGeometry(0.088, 8, 6),
+  backpack: createPackGeo(),
+  bedroll: new THREE.CylinderGeometry(0.058, 0.058, 0.34, 8),
+  pouch: new THREE.SphereGeometry(0.066, 7, 6),
+  antenna: new THREE.CylinderGeometry(0.007, 0.012, 0.44, 6),
+  // Silah parçaları (mekanik keskin hatlar için)
   unitBox: new THREE.BoxGeometry(1, 1, 1),
   barrelCyl: new THREE.CylinderGeometry(0.024, 0.024, 1, 8),
   scopeCyl: new THREE.CylinderGeometry(0.048, 0.048, 0.36, 10),
   drumCyl: new THREE.CylinderGeometry(0.14, 0.14, 0.16, 12),
 };
 
-// Amerikan Special Forces sabit askeri ekipman materyalleri
+// Kask bandını ve kulaklıkları temiz yönlere oturt.
+GEO.helmet.scale(0.97, 0.96, 1.07);
+GEO.helmetBand.rotateX(Math.PI / 2);
+GEO.helmetBand.scale(0.97, 1.0, 1.07);
+GEO.head.scale(0.94, 1.10, 1.0);
+GEO.pelvis.scale(1.06, 0.56, 0.68);
+GEO.buckle.rotateX(Math.PI / 2);
+GEO.bedroll.rotateZ(Math.PI / 2);
+
+const SHARED_COLORS = {
+  trousers: 0x2a2f36,
+  gearDark: 0x1f2226,
+  leather: 0x1e1a17,
+  skin: 0xc99a72,
+  pack: 0x5c4f3d,
+  bedroll: 0x7b6b52,
+  pouch: 0x4b4030,
+};
+
+// Ortak vertex-renkli uzuv geometrileri (takım bağımsız bacaklar).
+function buildLegGeos() {
+  const hipCapL = new THREE.SphereGeometry(0.102, 8, 6);
+  const thighCylL = new THREE.CylinderGeometry(0.104, 0.081, 0.38, 8);
+  thighCylL.translate(0, -0.19, 0);
+  const kneeCapL = new THREE.SphereGeometry(0.079, 8, 6);
+  kneeCapL.translate(0, -0.39, 0);
+  const thighL = mergeColoredParts([
+    colorizeGeo(hipCapL, SHARED_COLORS.trousers),
+    colorizeGeo(thighCylL, SHARED_COLORS.trousers),
+    colorizeGeo(kneeCapL, SHARED_COLORS.trousers),
+  ]);
+
+  const hipCapR = new THREE.SphereGeometry(0.102, 8, 6);
+  const thighCylR = new THREE.CylinderGeometry(0.104, 0.081, 0.38, 8);
+  thighCylR.translate(0, -0.19, 0);
+  const kneeCapR = new THREE.SphereGeometry(0.079, 8, 6);
+  kneeCapR.translate(0, -0.39, 0);
+  const holster = new THREE.SphereGeometry(0.068, 7, 5);
+  holster.scale(0.58, 1.35, 0.92);
+  holster.translate(0.102, -0.17, 0.02);
+  const holsterStrap = new THREE.TorusGeometry(0.095, 0.012, 5, 10);
+  holsterStrap.rotateX(Math.PI / 2);
+  holsterStrap.translate(0, -0.17, 0);
+  const thighR = mergeColoredParts([
+    colorizeGeo(hipCapR, SHARED_COLORS.trousers),
+    colorizeGeo(thighCylR, SHARED_COLORS.trousers),
+    colorizeGeo(kneeCapR, SHARED_COLORS.trousers),
+    colorizeGeo(holster, SHARED_COLORS.leather),
+    colorizeGeo(holsterStrap, SHARED_COLORS.gearDark),
+  ]);
+
+  // Alt bacak + dizlik + heykelsi yuvarlatılmış bot (taban y = -0.41 -> dünya y = 0.00).
+  const lowerLeg = new THREE.CylinderGeometry(0.079, 0.062, 0.32, 8);
+  lowerLeg.translate(0, -0.16, 0);
+  const kneePad = new THREE.SphereGeometry(0.066, 7, 5);
+  kneePad.scale(0.95, 0.9, 0.55);
+  kneePad.translate(0, -0.02, 0.070);
+  const bootAnkle = new THREE.CylinderGeometry(0.071, 0.066, 0.135, 8);
+  bootAnkle.translate(0, -0.292, 0);
+  const bootFoot = new THREE.SphereGeometry(0.076, 8, 6);
+  bootFoot.scale(0.96, 0.68, 1.65);
+  bootFoot.translate(0, -0.358, 0.056);
+  const shinBoot = mergeColoredParts([
+    colorizeGeo(lowerLeg, SHARED_COLORS.trousers),
+    colorizeGeo(kneePad, SHARED_COLORS.gearDark),
+    colorizeGeo(bootAnkle, SHARED_COLORS.leather),
+    colorizeGeo(bootFoot, SHARED_COLORS.leather),
+  ]);
+
+  return { thighL, thighR, shinBoot };
+}
+
+const LEG_GEOS = buildLegGeos();
+
 const SF_MATS = {
-  camoOlive: new THREE.MeshStandardMaterial({ color: 0x4f5643, roughness: 0.85, flatShading: true }),
-  camoDark: new THREE.MeshStandardMaterial({ color: 0x383d30, roughness: 0.88, flatShading: true }),
-  coyoteVest: new THREE.MeshStandardMaterial({ color: 0x857152, roughness: 0.82, flatShading: true }),
-  coyotePouch: new THREE.MeshStandardMaterial({ color: 0x6d5b40, roughness: 0.88, flatShading: true }),
-  helmetMat: new THREE.MeshStandardMaterial({ color: 0x3b3f36, roughness: 0.72, metalness: 0.15, flatShading: true }),
-  balaclava: new THREE.MeshStandardMaterial({ color: 0x1d2022, roughness: 0.92, flatShading: true }),
-  goggleLens: new THREE.MeshStandardMaterial({ color: 0x112533, roughness: 0.2, metalness: 0.65, flatShading: true }),
-  nvgBody: new THREE.MeshStandardMaterial({ color: 0x181b1d, roughness: 0.55, metalness: 0.4, flatShading: true }),
-  nvgGlow: new THREE.MeshStandardMaterial({ color: 0x35e87e, emissive: 0x19a34f, emissiveIntensity: 0.9, roughness: 0.2 }),
-  skin: new THREE.MeshStandardMaterial({ color: 0xc99a72, roughness: 0.82, flatShading: true }),
-  gearBlack: new THREE.MeshStandardMaterial({ color: 0x202427, roughness: 0.85, flatShading: true }),
-  boot: new THREE.MeshStandardMaterial({ color: 0x2a241d, roughness: 0.9, flatShading: true }),
-  glove: new THREE.MeshStandardMaterial({ color: 0x2c2823, roughness: 0.88, flatShading: true }),
+  gearBlack: new THREE.MeshStandardMaterial({ color: SHARED_COLORS.gearDark, roughness: 0.85, flatShading: true }),
+};
+
+const SHARED_SOLDIER_MATS = {
+  vcGear: new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.78,
+    metalness: 0.06,
+    flatShading: false,
+  }),
+  goggleLens: new THREE.MeshStandardMaterial({
+    color: 0x102434,
+    roughness: 0.18,
+    metalness: 0.72,
+    side: THREE.DoubleSide,
+    flatShading: false,
+  }),
 };
 
 const GUN_3P_MAT = {
@@ -71,76 +274,80 @@ const GUN_3P_MAT = {
   laser: new THREE.MeshStandardMaterial({ color: 0xff3b30, emissive: 0xff2a1f, emissiveIntensity: 1.4 }),
 };
 
-const TEAM_MAT_CACHE = new Map();
+const TEAM_RIG_CACHE = new Map();
 
-function rigMaterials(team) {
+function teamAssets(team) {
   const key = team === 'blue' ? 'blue' : 'red';
-  if (TEAM_MAT_CACHE.has(key)) return TEAM_MAT_CACHE.get(key);
+  if (TEAM_RIG_CACHE.has(key)) return TEAM_RIG_CACHE.get(key);
   const isBlue = key === 'blue';
-  // Uzaktan 200m+ mesafede zeminden/ağaçlardan anında ayrışan yüksek kontrastlı takım üniformaları.
-  const mainHex = isBlue ? 0x2e7ae6 : 0xd63832;
-  const darkHex = isBlue ? 0x1c4e9c : 0x9c211d;
-  const accentHex = isBlue ? 0x4596ff : 0xeb4740;
-  const helmetHex = isBlue ? 0x2260bd : 0xb02620;
-  const emissiveHex = isBlue ? 0x08182e : 0x2a0808;
-  const trimHex = isBlue ? 0xddeaff : 0xf7e0df;
+  // Redcoats yüksek kontrastlı üniforma renkleri: zeytin çayır ve koyu çam önünde 200m+ anında okunur.
+  const mainHex = isBlue ? 0x2568d8 : 0xd6302a;
+  const darkHex = isBlue ? 0x194aa0 : 0xa1201b;
+  const emissiveHex = isBlue ? 0x06152c : 0x290605;
+  const trimHex = isBlue ? 0xe6effa : 0xf2ebe0;
 
-  const uniformMain = new THREE.MeshStandardMaterial({
+  // Kol üstü: yuvarlak omuz + incelen kol + beyaz pazubent + dirsek küresi (tek vertex-renkli geometri)
+  const shoulderCap = new THREE.SphereGeometry(0.095, 9, 7);
+  const upperCyl = new THREE.CylinderGeometry(0.083, 0.068, 0.30, 8);
+  upperCyl.translate(0, -0.15, 0);
+  const armBand = new THREE.CylinderGeometry(0.082, 0.077, 0.07, 8);
+  armBand.translate(0, -0.13, 0);
+  const elbowCap = new THREE.SphereGeometry(0.065, 8, 6);
+  elbowCap.translate(0, -0.305, 0);
+  const upperArmGeo = mergeColoredParts([
+    colorizeGeo(shoulderCap, mainHex),
+    colorizeGeo(upperCyl, mainHex),
+    colorizeGeo(armBand, trimHex),
+    colorizeGeo(elbowCap, darkHex),
+  ]);
+
+  // Ön kol: incelen ceket kolu + beyaz manşet + koyu eldivenli el (tek vertex-renkli geometri)
+  const lowerCyl = new THREE.CylinderGeometry(0.066, 0.054, 0.27, 8);
+  lowerCyl.translate(0, -0.135, 0);
+  const cuff = new THREE.CylinderGeometry(0.062, 0.058, 0.055, 8);
+  cuff.translate(0, -0.235, 0);
+  const glove = new THREE.SphereGeometry(0.062, 8, 6);
+  glove.scale(0.86, 1.12, 1.05);
+  glove.translate(0, -0.295, 0.01);
+  const foreArmGeo = mergeColoredParts([
+    colorizeGeo(lowerCyl, darkHex),
+    colorizeGeo(cuff, trimHex),
+    colorizeGeo(glove, SHARED_COLORS.leather),
+  ]);
+
+  const uniformMat = new THREE.MeshStandardMaterial({
     color: mainHex,
-    roughness: 0.68,
-    metalness: 0.08,
+    roughness: 0.64,
+    metalness: 0.06,
     emissive: emissiveHex,
-    emissiveIntensity: 0.48,
-    flatShading: true,
+    emissiveIntensity: 0.34,
+    flatShading: false,
   });
-  const uniformDark = new THREE.MeshStandardMaterial({
-    color: darkHex,
-    roughness: 0.72,
-    metalness: 0.08,
+
+  const limbMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.66,
+    metalness: 0.06,
     emissive: emissiveHex,
-    emissiveIntensity: 0.36,
-    flatShading: true,
+    emissiveIntensity: 0.20,
+    flatShading: false,
   });
-  const helmetMat = new THREE.MeshStandardMaterial({
-    color: helmetHex,
-    roughness: 0.56,
-    metalness: 0.14,
-    emissive: emissiveHex,
-    emissiveIntensity: 0.42,
-    flatShading: true,
-  });
-  const teamAccent = new THREE.MeshStandardMaterial({
-    color: accentHex,
-    roughness: 0.6,
-    metalness: 0.1,
-    emissive: emissiveHex,
-    emissiveIntensity: 0.52,
-    flatShading: true,
-  });
-  const trimLight = new THREE.MeshStandardMaterial({
-    color: trimHex,
-    roughness: 0.58,
-    metalness: 0.08,
-    emissive: trimHex,
-    emissiveIntensity: 0.16,
-    flatShading: true,
-  });
-  const mats = {
-    ...SF_MATS,
-    camoOlive: uniformMain,
-    camoDark: uniformDark,
-    coyoteVest: uniformDark,
-    coyotePouch: SF_MATS.gearBlack,
-    helmetMat,
-    teamAccent,
-    teamDark: uniformDark,
-    trimLight,
+
+  const assets = {
+    trimHex,
+    uniformMat,
+    limbMat,
+    gearMat: SHARED_SOLDIER_MATS.vcGear,
+    goggleLens: SHARED_SOLDIER_MATS.goggleLens,
+    upperArmGeo,
+    foreArmGeo,
   };
-  TEAM_MAT_CACHE.set(key, mats);
-  return mats;
+  TEAM_RIG_CACHE.set(key, assets);
+  return assets;
 }
 
-// 3. şahıs ve diğer oyuncuların elinde net görünen detaylı Special Forces silah modelleri
+// 3. şahıs ve diğer oyuncuların elinde net görünen detaylı silah modelleri
 function gunModel(weaponId) {
   const g = new THREE.Group();
   const addBox = (w, h, d, x, y, z, mat = GUN_3P_MAT.metal, rotX = 0) => {
@@ -163,53 +370,47 @@ function gunModel(weaponId) {
   };
 
   if (weaponId === 'knife') {
-    // Uzun Taktik Komando Bıçağı (3. şahısta uzaktan da okunaklı geniş çelik namlu)
-    addBox(0.05, 0.06, 0.22, 0, -0.02, 0.02, SF_MATS.gearBlack); // kabza
-    addBox(0.095, 0.16, 0.03, 0, 0.0, 0.13, GUN_3P_MAT.steel); // siperlik (crossguard)
-    addBox(0.044, 0.11, 0.52, 0, 0.015, 0.4, GUN_3P_MAT.blade); // geniş parlak çelik namlu
-    addBox(0.03, 0.062, 0.17, 0, 0.032, 0.69, GUN_3P_MAT.blade, 0.24); // sivri uç
+    addBox(0.05, 0.06, 0.22, 0, -0.02, 0.02, SF_MATS.gearBlack);
+    addBox(0.095, 0.16, 0.03, 0, 0.0, 0.13, GUN_3P_MAT.steel);
+    addBox(0.044, 0.11, 0.52, 0, 0.015, 0.4, GUN_3P_MAT.blade);
+    addBox(0.03, 0.062, 0.17, 0, 0.032, 0.69, GUN_3P_MAT.blade, 0.24);
   } else if (weaponId === 'pistol') {
-    // SOCOM Taktik Tabanca + Susturucu + Lazer
-    addBox(0.085, 0.11, 0.38, 0, 0.04, 0.14, GUN_3P_MAT.tan); // üst sürgü
-    addBox(0.075, 0.07, 0.34, 0, -0.02, 0.13, GUN_3P_MAT.metal); // gövde
-    addBox(0.075, 0.22, 0.11, 0, -0.14, -0.01, SF_MATS.gearBlack, -0.2); // kabza
-    addBarrel(0.24, 1.15, 0, 0.04, 0.42, GUN_3P_MAT.metal); // taktik susturucu
-    addBox(0.05, 0.045, 0.12, 0, -0.05, 0.24, GUN_3P_MAT.steel); // fener/lazer modülü
+    addBox(0.085, 0.11, 0.38, 0, 0.04, 0.14, GUN_3P_MAT.tan);
+    addBox(0.075, 0.07, 0.34, 0, -0.02, 0.13, GUN_3P_MAT.metal);
+    addBox(0.075, 0.22, 0.11, 0, -0.14, -0.01, SF_MATS.gearBlack, -0.2);
+    addBarrel(0.24, 1.15, 0, 0.04, 0.42, GUN_3P_MAT.metal);
+    addBox(0.05, 0.045, 0.12, 0, -0.05, 0.24, GUN_3P_MAT.steel);
     addBox(0.02, 0.02, 0.02, 0, -0.05, 0.31, GUN_3P_MAT.laser);
   } else if (weaponId === 'shotgun') {
-    // M1014 Taktik Pompalı Tüfek
-    addBox(0.1, 0.13, 0.56, 0, 0.02, 0.18, GUN_3P_MAT.metal); // gövde
-    addBarrel(0.76, 1.25, 0, 0.06, 0.58, GUN_3P_MAT.steel); // üst namlu
-    addBarrel(0.56, 1.1, 0, -0.01, 0.48, GUN_3P_MAT.metal); // alt şarjör borusu
-    addBox(0.11, 0.095, 0.28, 0, -0.01, 0.46, GUN_3P_MAT.tan); // pompa el kundak
-    addBox(0.09, 0.16, 0.38, 0, -0.04, -0.24, SF_MATS.gearBlack); // taktik dipçik
-    addBox(0.075, 0.2, 0.1, 0, -0.13, -0.02, SF_MATS.gearBlack, -0.22); // kabza
-    addBox(0.08, 0.05, 0.16, 0, 0.11, 0.14, GUN_3P_MAT.tan); // holo nişangah
+    addBox(0.1, 0.13, 0.56, 0, 0.02, 0.18, GUN_3P_MAT.metal);
+    addBarrel(0.76, 1.25, 0, 0.06, 0.58, GUN_3P_MAT.steel);
+    addBarrel(0.56, 1.1, 0, -0.01, 0.48, GUN_3P_MAT.metal);
+    addBox(0.11, 0.095, 0.28, 0, -0.01, 0.46, GUN_3P_MAT.tan);
+    addBox(0.09, 0.16, 0.38, 0, -0.04, -0.24, SF_MATS.gearBlack);
+    addBox(0.075, 0.2, 0.1, 0, -0.13, -0.02, SF_MATS.gearBlack, -0.22);
+    addBox(0.08, 0.05, 0.16, 0, 0.11, 0.14, GUN_3P_MAT.tan);
   } else if (weaponId === 'sniper') {
-    // Mk13 Uzun Menzil Keskin Nişancı Tüfeği (FDE Tan Şasi + Büyük Dürbün)
-    addBox(0.095, 0.12, 0.72, 0, 0.01, 0.24, GUN_3P_MAT.tan); // FDE şasi
-    addBarrel(0.98, 1.1, 0, 0.05, 0.76, GUN_3P_MAT.steel); // uzun yivli namlu
-    addBox(0.07, 0.07, 0.12, 0, 0.05, 1.26, GUN_3P_MAT.metal); // muzzle brake
-    addBox(0.09, 0.17, 0.44, 0, -0.03, -0.28, GUN_3P_MAT.tan); // ayarlı dipçik
-    addBox(0.08, 0.16, 0.16, 0, -0.14, 0.22, GUN_3P_MAT.metal); // şarjör
+    addBox(0.095, 0.12, 0.72, 0, 0.01, 0.24, GUN_3P_MAT.tan);
+    addBarrel(0.98, 1.1, 0, 0.05, 0.76, GUN_3P_MAT.steel);
+    addBox(0.07, 0.07, 0.12, 0, 0.05, 1.26, GUN_3P_MAT.metal);
+    addBox(0.09, 0.17, 0.44, 0, -0.03, -0.28, GUN_3P_MAT.tan);
+    addBox(0.08, 0.16, 0.16, 0, -0.14, 0.22, GUN_3P_MAT.metal);
     const scope = new THREE.Mesh(GEO.scopeCyl, GUN_3P_MAT.metal);
     scope.rotation.x = Math.PI / 2;
     scope.position.set(0, 0.15, 0.24);
     g.add(scope);
-    // Çatal ayak (bipod)
     addBox(0.03, 0.2, 0.03, -0.05, -0.12, 0.56, GUN_3P_MAT.steel);
     addBox(0.03, 0.2, 0.03, 0.05, -0.12, 0.56, GUN_3P_MAT.steel);
   } else {
-    // M249 SAW Özel Kuvvetler Hafif Makineli
-    addBox(0.14, 0.16, 0.68, 0, 0.02, 0.24, GUN_3P_MAT.metal); // ağır gövde
-    addBox(0.12, 0.1, 0.38, 0, 0.05, 0.66, GUN_3P_MAT.tan); // ısı kalkanlı el kundağı
-    addBarrel(0.78, 1.35, 0, 0.06, 0.72, GUN_3P_MAT.steel); // ağır namlu
+    addBox(0.14, 0.16, 0.68, 0, 0.02, 0.24, GUN_3P_MAT.metal);
+    addBox(0.12, 0.1, 0.38, 0, 0.05, 0.66, GUN_3P_MAT.tan);
+    addBarrel(0.78, 1.35, 0, 0.06, 0.72, GUN_3P_MAT.steel);
     const drum = new THREE.Mesh(GEO.drumCyl, GUN_3P_MAT.tan);
     drum.rotation.z = Math.PI / 2;
     drum.position.set(0, -0.15, 0.24);
     g.add(drum);
-    addBox(0.1, 0.18, 0.36, 0, -0.03, -0.24, SF_MATS.gearBlack); // ağır dipçik
-    addBox(0.08, 0.06, 0.18, 0, 0.13, 0.2, GUN_3P_MAT.steel); // üst optik
+    addBox(0.1, 0.18, 0.36, 0, -0.03, -0.24, SF_MATS.gearBlack);
+    addBox(0.08, 0.06, 0.18, 0, 0.13, 0.2, GUN_3P_MAT.steel);
   }
   return g;
 }
@@ -237,7 +438,6 @@ function nameplate(name, team, bot) {
     g.font = 'bold 15px Segoe UI, sans-serif';
     g.fillText('SF', 48, 39);
   }
-  // Kask üstü yüksek kontrastlı takım işareti (depthTest:true — duvar arkası görünmez).
   g.fillStyle = team === 'blue' ? '#3f96ff' : '#f0423b';
   g.strokeStyle = 'rgba(0,0,0,0.85)';
   g.lineWidth = 4;
@@ -259,108 +459,120 @@ function nameplate(name, team, bot) {
   return sprite;
 }
 
+// Gövde içi parça rengi uygulayıcı (vertex-renkli gearMat birleştirmesi için).
+function addBodyColored(parent, geo, mat, hex, x = 0, y = 0, z = 0, sx = 1, sy = 1, sz = 1, rotZ = 0) {
+  const colored = colorizeGeo(geo.clone(), hex);
+  colored.userData._temp = true;
+  const m = new THREE.Mesh(colored, mat);
+  m.position.set(x, y, z);
+  if (sx !== 1 || sy !== 1 || sz !== 1) m.scale.set(sx, sy, sz);
+  if (rotZ) m.rotation.z = rotZ;
+  m.castShadow = true;
+  m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+
 function buildRig(team, weaponId) {
-  const mat = rigMaterials(team);
+  const a = teamAssets(team);
   const body = new THREE.Group();
-  const add = (parent, geo, material, x, y, z) => {
-    const m = new THREE.Mesh(geo, material);
+
+  const addUniform = (geo, x = 0, y = 0, z = 0) => {
+    const m = new THREE.Mesh(geo, a.uniformMat);
     m.position.set(x, y, z);
     m.castShadow = true;
-    parent.add(m);
+    m.receiveShadow = true;
+    body.add(m);
     return m;
   };
 
-  // Özel Kuvvetler gövde + JPC Taktik Plaka Taşıyıcı Yelek
-  add(body, GEO.torso, mat.camoOlive, 0, 1.16, 0).receiveShadow = true;
-  add(body, GEO.collar, mat.camoDark, 0, 1.52, 0);
-  add(body, GEO.cummerbund, mat.coyoteVest, 0, 1.12, 0);
-  add(body, GEO.plateFront, mat.coyoteVest, 0, 1.22, 0.17);
-  add(body, GEO.plateBack, mat.coyoteVest, 0, 1.22, -0.17);
-  // Göğüs ve sırt yüksek kontrastlı takım kimlik armaları (Red vs Blue)
-  add(body, GEO.teamPanelF, mat.trimLight, 0, 1.34, 0.215);
-  add(body, GEO.teamPanelB, mat.trimLight, 0, 1.32, -0.215);
+  // --- Takım üniforma gövdesi (1 DC): ceket, etek, kubbe kask ---
+  addUniform(GEO.tunic);
+  addUniform(GEO.coatSkirt);
+  addUniform(GEO.helmet, 0, 1.67, 0);
 
-  add(body, GEO.hips, mat.camoDark, 0, 0.79, 0);
-  add(body, GEO.belt, mat.gearBlack, 0, 0.93, 0);
+  // --- Vertex-renkli donanım, baş, çapraz askılar ve sırt çantası (1 DC) ---
+  addBodyColored(body, GEO.collar, a.gearMat, a.trimHex, 0, 1.50, 0);
+  addBodyColored(body, GEO.pelvis, a.gearMat, SHARED_COLORS.trousers, 0, 0.81, 0);
+  addBodyColored(body, GEO.belt, a.gearMat, SHARED_COLORS.leather);
+  addBodyColored(body, GEO.buckle, a.gearMat, a.trimHex, 0, 0.955, 0.175);
 
-  // MOLLE Şarjör Cepleri (3 adet önde) + Telsiz + Anten
-  add(body, GEO.pouch, mat.coyotePouch, -0.16, 1.12, 0.23);
-  add(body, GEO.pouch, mat.coyotePouch, 0.0, 1.12, 0.23);
-  add(body, GEO.pouch, mat.coyotePouch, 0.16, 1.12, 0.23);
-  add(body, GEO.radioBox, mat.gearBlack, -0.22, 1.36, -0.22);
-  add(body, GEO.antenna, mat.gearBlack, -0.24, 1.74, -0.22);
+  // Çapraz beyaz göğüs ve sırt askıları (Redcoats X-harness)
+  addBodyColored(body, GEO.strapF1, a.gearMat, a.trimHex);
+  addBodyColored(body, GEO.strapF2, a.gearMat, a.trimHex);
+  addBodyColored(body, GEO.strapB1, a.gearMat, a.trimHex);
+  addBodyColored(body, GEO.strapB2, a.gearMat, a.trimHex);
 
-  // Taktik Omuz Zırhı / Pauldron (Açık şeritli yüksek kontrastlı siluet)
-  add(body, GEO.shoulderPad, mat.trimLight, -0.39, 1.45, 0);
-  add(body, GEO.shoulderPad, mat.trimLight, 0.39, 1.45, 0);
+  // Yuvarlak omuz apoletleri
+  addBodyColored(body, GEO.epaulette, a.gearMat, a.trimHex, -0.265, 1.445, 0, 1.15, 0.42, 0.92, 0.24);
+  addBodyColored(body, GEO.epaulette, a.gearMat, a.trimHex, 0.265, 1.445, 0, 1.15, 0.42, 0.92, -0.24);
 
-  // Kafa: Kar Maskesi (Balaclava) + Taktik Gözlük + Takım Rengi FAST Kask + GPNVG-18
-  const head = add(body, GEO.balaclava, mat.balaclava, 0, 1.68, 0);
-  add(body, GEO.gogglesFrame, mat.gearBlack, 0, 1.69, 0.16);
-  add(body, GEO.gogglesLens, mat.goggleLens, 0, 1.69, 0.215);
-  add(body, GEO.helmet, mat.helmetMat, 0, 1.71, 0);
-  add(body, GEO.helmetRim, mat.trimLight, 0, 1.73, -0.01);
-  add(body, GEO.helmetPatch, mat.teamAccent, -0.24, 1.75, 0);
-  add(body, GEO.helmetPatch, mat.teamAccent, 0.24, 1.75, 0);
+  // Boyun, insan başı, kask şeridi, kavisli gözlük çerçevesi ve kulaklıklar
+  addBodyColored(body, GEO.neck, a.gearMat, SHARED_COLORS.skin, 0, 1.53, 0);
+  const head = addBodyColored(body, GEO.head, a.gearMat, SHARED_COLORS.skin, 0, 1.65, 0);
+  addBodyColored(body, GEO.helmetBand, a.gearMat, a.trimHex, 0, 1.69, 0);
+  addBodyColored(body, GEO.goggleFrame, a.gearMat, SHARED_COLORS.gearDark);
+  addBodyColored(body, GEO.earCup, a.gearMat, SHARED_COLORS.gearDark, -0.19, 1.65, 0, 0.55, 1.0, 0.9);
+  addBodyColored(body, GEO.earCup, a.gearMat, SHARED_COLORS.gearDark, 0.19, 1.65, 0, 0.55, 1.0, 0.9);
 
-  // GPNVG-18 Dörtlü Gece Görüş Dürbünü
-  add(body, GEO.nvgMount, mat.nvgBody, 0, 1.81, 0.23);
-  add(body, GEO.nvgBridge, mat.nvgBody, 0, 1.83, 0.27);
-  for (const tx of [-0.12, -0.045, 0.045, 0.12]) {
-    const tube = add(body, GEO.nvgTube, mat.nvgBody, tx, 1.81, 0.31);
-    tube.rotation.x = Math.PI / 2 - 0.15;
-    const lens = add(body, GEO.nvgLens, mat.nvgGlow, tx, 1.795, 0.375);
-    lens.rotation.x = Math.PI / 2 - 0.15;
-  }
+  // Yuvarlak saha sırt çantası, mat rulosu, kemer cepleri ve telsiz anteni
+  addBodyColored(body, GEO.backpack, a.gearMat, SHARED_COLORS.pack);
+  addBodyColored(body, GEO.bedroll, a.gearMat, SHARED_COLORS.bedroll, 0, 1.41, -0.24);
+  addBodyColored(body, GEO.pouch, a.gearMat, SHARED_COLORS.pouch, -0.19, 0.92, 0.12, 0.8, 1.0, 0.65);
+  addBodyColored(body, GEO.pouch, a.gearMat, SHARED_COLORS.pouch, 0.19, 0.92, 0.12, 0.8, 1.0, 0.65);
+  addBodyColored(body, GEO.antenna, a.gearMat, SHARED_COLORS.gearDark, -0.15, 1.58, -0.23);
 
-  // Peltor Taktik Kulaklıklar + Sırt Çantası
-  const cupL = add(body, GEO.earCup, mat.gearBlack, -0.23, 1.68, 0);
-  cupL.rotation.z = Math.PI / 2;
-  const cupR = add(body, GEO.earCup, mat.gearBlack, 0.23, 1.68, 0);
-  cupR.rotation.z = Math.PI / 2;
-  add(body, GEO.backpack, mat.coyotePouch, 0, 1.18, -0.29);
+  // Kavisli parlak gözlük camı (1 DC)
+  const visor = new THREE.Mesh(GEO.goggleLens, a.goggleLens);
+  body.add(visor);
 
-  // Kollar (Takım Pazubentli)
+  // --- Kollar (her üst/alt kol tek vertex-renkli mesh -> toplam 4 DC) ---
   const armL = new THREE.Group();
   const armR = new THREE.Group();
   const elbows = [];
-  for (const [arm, x] of [[armL, -0.4], [armR, 0.4]]) {
-    arm.position.set(x, 1.43, 0);
-    add(arm, GEO.upperArm, mat.camoOlive, 0, -0.17, 0);
-    add(arm, GEO.armBand, mat.teamAccent, 0, -0.14, 0);
+  for (const [arm, x] of [[armL, -0.30], [armR, 0.30]]) {
+    arm.position.set(x, 1.40, 0);
+    const upper = new THREE.Mesh(a.upperArmGeo, a.limbMat);
+    upper.castShadow = true;
+    upper.receiveShadow = true;
+    arm.add(upper);
     const elbow = new THREE.Group();
-    elbow.position.y = -0.35;
+    elbow.position.y = -0.305;
     arm.add(elbow);
-    add(elbow, GEO.foreArm, mat.camoDark, 0, -0.16, 0);
-    add(elbow, GEO.hand, mat.glove, 0, -0.33, 0);
+    const lower = new THREE.Mesh(a.foreArmGeo, a.limbMat);
+    lower.castShadow = true;
+    lower.receiveShadow = true;
+    elbow.add(lower);
     body.add(arm);
     elbows.push(elbow);
   }
 
-  // Bacaklar (Taktik Dizlikli ve Tabanca Kılıflı)
+  // --- Bacaklar (her üst/alt bacak + bot tek vertex-renkli mesh -> toplam 4 DC) ---
   const legL = new THREE.Group();
   const legR = new THREE.Group();
   const knees = [];
-  for (const [leg, x, isRight] of [[legL, -0.15, false], [legR, 0.15, true]]) {
-    leg.position.set(x, 0.82, 0);
-    add(leg, GEO.thigh, mat.camoOlive, 0, -0.19, 0);
-    if (isRight) add(leg, GEO.holster, mat.gearBlack, 0.12, -0.16, 0.02);
+  for (const [leg, x, isRight] of [[legL, -0.132, false], [legR, 0.132, true]]) {
+    leg.position.set(x, 0.80, 0);
+    const thigh = new THREE.Mesh(isRight ? LEG_GEOS.thighR : LEG_GEOS.thighL, a.gearMat);
+    thigh.castShadow = true;
+    thigh.receiveShadow = true;
+    leg.add(thigh);
     const knee = new THREE.Group();
-    knee.position.y = -0.37;
+    knee.position.y = -0.39;
     leg.add(knee);
-    add(knee, GEO.kneePad, mat.gearBlack, 0, -0.02, 0.1);
-    add(knee, GEO.shin, mat.camoDark, 0, -0.19, 0);
-    add(knee, GEO.boot, mat.boot, 0, -0.37, 0.05);
+    const shin = new THREE.Mesh(LEG_GEOS.shinBoot, a.gearMat);
+    shin.castShadow = true;
+    shin.receiveShadow = true;
+    knee.add(shin);
     body.add(leg);
     knees.push(knee);
   }
 
-  // Silah her zaman sağ elin önünde taktik tutuş noktasında yer alır
   const gun = gunModel(weaponId);
-  gun.position.set(0.32, 1.24, 0.42);
+  gun.position.set(0.34, 1.24, 0.44);
   body.add(gun);
 
-  // Statik kardeş mesh'leri materyal başına birleştir (karakter başına ~52 -> ~16 draw call).
+  // Statik kardeş mesh'leri materyal başına birleştir (gövde: 3 DC + kollar/bacaklar: 8 DC + silah: 2-4 DC <= 15 DC!).
   mergeDirectMeshes(body);
   mergeDirectMeshes(gun);
 
@@ -377,7 +589,6 @@ function buildRig(team, weaponId) {
     kneeR: knees[1],
     gun,
     weaponId,
-    materials: mat,
   };
 }
 
@@ -396,25 +607,36 @@ function mergeDirectMeshes(parent) {
     const g = child.geometry.index ? child.geometry.toNonIndexed() : child.geometry.clone();
     g.applyMatrix4(child.matrix);
     list.push(g);
+    if (child.geometry.userData && child.geometry.userData._temp) child.geometry.dispose();
     toRemove.push(child);
   }
   for (const c of toRemove) parent.remove(c);
   for (const [mat, parts] of buckets) {
     let total = 0;
-    for (const p of parts) total += p.attributes.position.count;
+    let hasColor = false;
+    for (const p of parts) {
+      total += p.attributes.position.count;
+      if (p.attributes.color) hasColor = true;
+    }
     const pos = new Float32Array(total * 3);
     const nor = new Float32Array(total * 3);
+    const col = hasColor ? new Float32Array(total * 3) : null;
     let off = 0;
     for (const p of parts) {
       const c = p.attributes.position.count;
       pos.set(p.attributes.position.array, off * 3);
       if (p.attributes.normal) nor.set(p.attributes.normal.array, off * 3);
+      if (col) {
+        if (p.attributes.color) col.set(p.attributes.color.array, off * 3);
+        else for (let i = 0; i < c * 3; i++) col[off * 3 + i] = 1;
+      }
       off += c;
       p.dispose();
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    if (col) geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.computeBoundingSphere();
     geo.userData._merged = true;
     const mesh = new THREE.Mesh(geo, mat);
@@ -437,6 +659,7 @@ function disposeRoot(root) {
 }
 
 function resetPose(rig) {
+  rig.body.visible = true;
   rig.body.rotation.set(0, 0, 0);
   rig.body.scale.y = 1;
   rig.armL.rotation.set(0, 0, 0);
@@ -448,6 +671,9 @@ function resetPose(rig) {
   rig.kneeL.rotation.set(0, 0, 0);
   rig.kneeR.rotation.set(0, 0, 0);
 }
+
+const CORPSE_DURATION = 3.5;
+const COLLAPSE_DURATION = 0.42;
 
 export class Character {
   constructor(scene, player) {
@@ -514,8 +740,11 @@ export class Character {
     this.root.position.set(player.x, player.y, player.z);
     this.root.rotation.y = player.veh ? player.yaw : player.yaw + Math.PI;
     this.phase = Math.random() * 10;
-    this.dead = false;
-    this.wasAlive = true;
+    this.dead = !player.alive;
+    this.wasAlive = !!player.alive;
+    this.deathElapsed = player.alive ? 0 : CORPSE_DURATION + 1;
+    this.deathSide = ((this.id || '').charCodeAt(0) % 2 === 0) ? 1 : -1;
+    if (this.dead) this.body.visible = false;
     this.crouch = false;
     this.seated = false;
     this.swimming = false;
@@ -530,7 +759,7 @@ export class Character {
     disposeRoot(this.gun);
     this.gun = gunModel(id);
     mergeDirectMeshes(this.gun);
-    this.gun.position.set(0.32, 1.24, 0.42);
+    this.gun.position.set(0.34, 1.24, 0.44);
     this.body.add(this.gun);
     this.weaponId = id;
     this.rig.gun = this.gun;
@@ -557,21 +786,22 @@ export class Character {
     if (this.isLocal) {
       this.root.position.set(p.x, p.y, p.z);
       this.root.rotation.y = facing;
-    } else {
+    } else if (p.alive || this.wasAlive) {
+      // 20 Hz (50ms) anlık görüntülere göre ayarlı pürüzsüz konum ve yön interpolasyonu.
       const dx = p.x - this.root.position.x;
       const dz = p.z - this.root.position.z;
       if (dx * dx + dz * dz > 18 * 18) {
         this.root.position.set(p.x, p.y, p.z);
       } else {
-        const k = 1 - Math.exp(-13 * dt);
+        const k = 1 - Math.exp(-18 * dt);
         this.root.position.x += dx * k;
         this.root.position.z += dz * k;
-        this.root.position.y += (p.y - this.root.position.y) * (1 - Math.exp(-16 * dt));
+        this.root.position.y += (p.y - this.root.position.y) * (1 - Math.exp(-20 * dt));
       }
       let dyaw = facing - this.root.rotation.y;
       while (dyaw > Math.PI) dyaw -= Math.PI * 2;
       while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-      this.root.rotation.y += dyaw * (1 - Math.exp(-16 * dt));
+      this.root.rotation.y += dyaw * (1 - Math.exp(-18 * dt));
     }
 
     if (p.weapon !== this.weaponId) this.setWeapon(p.weapon);
@@ -584,12 +814,17 @@ export class Character {
     const alive = !!p.alive;
     if (this.wasAlive && !alive) {
       this.deathTime = now;
+      this.deathElapsed = 0;
       this.dead = true;
-      this.root.rotation.z = Math.PI / 2;
-      this.body.position.y = 0.12;
+      this.deathSide = (((this.id || '').charCodeAt(0) + Math.floor(now)) % 2 === 0) ? 1 : -1;
+      this.body.visible = true;
+      this.root.rotation.z = 0;
     } else if (!this.wasAlive && alive) {
       this.dead = false;
+      this.deathElapsed = 0;
       this.root.rotation.z = 0;
+      this.body.visible = true;
+      this.body.rotation.set(0, 0, 0);
       this.body.position.y = 0;
     }
     this.wasAlive = alive;
@@ -607,69 +842,94 @@ export class Character {
       this.protectRing.material.opacity = 0.35 + Math.sin(now * 0.006) * 0.15;
     }
 
-    if (!alive) return;
+    if (!alive) {
+      // Redcoats tarzı kısa ölüm devrilmesi: ceset ~0.42 sn içinde yere devrilip 3.5 sn sonra gizlenir.
+      this.deathElapsed += dt;
+      if (this.deathElapsed >= CORPSE_DURATION) {
+        this.body.visible = false;
+        return;
+      }
+      this.body.visible = true;
+      const t = clamp(this.deathElapsed / COLLAPSE_DURATION, 0, 1);
+      const e = 1 - Math.pow(1 - t, 3);
+      this.root.rotation.z = 0;
+      this.body.rotation.x = -Math.PI * 0.48 * e;
+      this.body.rotation.y = 0;
+      this.body.rotation.z = this.deathSide * 0.14 * e;
+      this.body.position.y = 0.14 * e;
+      this.armL.rotation.set(-0.35 * e, 0, -0.55 * e);
+      this.armR.rotation.set(-0.25 * e, 0, 0.48 * e);
+      this.elbowL.rotation.set(-0.2 * e, 0, 0);
+      this.elbowR.rotation.set(-0.2 * e, 0, 0);
+      this.legL.rotation.set(0, 0, -0.14 * e);
+      this.legR.rotation.set(0, 0, 0.14 * e);
+      this.kneeL.rotation.set(0.15 * e, 0, 0);
+      this.kneeR.rotation.set(0.12 * e, 0, 0);
+      this.gun.visible = this.deathElapsed < 1.2;
+      return;
+    }
 
     resetPose(this.rig);
 
     const moving = p.move && !this.seated;
     const speed = p.sprint ? 1.9 : 1.15;
     this.phase += dt * (moving ? speed * 8.5 : 2.2);
-    const swing = moving ? (p.sprint ? 0.82 : 0.62) : 0.04;
+    const swing = moving ? (p.sprint ? 0.88 : 0.64) : 0.04;
     const s = Math.sin(this.phase);
 
-    // Bacak yürüyüş animasyonu
+    // Ritmik yürüyüş ve doğal diz eklem hareketi
     this.legL.rotation.x = s * swing;
     this.legR.rotation.x = -s * swing;
-    this.kneeL.rotation.x = Math.max(0, -s) * (moving ? 0.95 : 0.05) + 0.06;
-    this.kneeR.rotation.x = Math.max(0, s) * (moving ? 0.95 : 0.05) + 0.06;
+    this.kneeL.rotation.x = Math.max(0, -s) * (moving ? (p.sprint ? 1.15 : 0.88) : 0.05) + 0.06;
+    this.kneeR.rotation.x = Math.max(0, s) * (moving ? (p.sprint ? 1.15 : 0.88) : 0.05) + 0.06;
 
     let baseY = 0;
     if (moving) {
-      baseY = Math.abs(Math.sin(this.phase * 2)) * 0.035;
-      this.body.rotation.z = s * 0.025;
+      baseY = Math.abs(s) * (p.sprint ? 0.055 : 0.028);
+      this.body.rotation.x = this.aiming ? 0.05 : (p.sprint ? 0.18 : 0.055);
+      this.body.rotation.y = this.aiming ? 0 : s * (p.sprint ? 0.05 : 0.025);
+      this.body.rotation.z = s * (p.sprint ? 0.03 : 0.018);
     } else {
       baseY = Math.sin(this.phase * 0.8) * 0.008;
+      if (this.aiming) this.body.rotation.x = 0.04;
     }
 
     const pitch = clamp(p.pitch, -1.2, 1.2);
     const isKnife = this.weaponId === 'knife';
     const slash = Math.sin(this.attackAnim * Math.PI);
 
-    // Özel Kuvvetler Silah Tutuşu: Karakter HER ZAMAN silahını iki eliyle (veya bıçağını taktik pozda) tutar!
     this.gun.visible = !this.swimming && !(this.seated && p.seat === 0);
     if (!this.seated && !this.swimming) {
-      const bobGun = moving ? Math.sin(this.phase * 2) * 0.025 : 0;
+      const bobGun = moving ? Math.sin(this.phase * 2) * 0.02 : 0;
       if (isKnife) {
-        // Taktik komando bıçağı tutuşu: 3. şahısta gövdenin sağ-önünde açıkça görünen parlak çelik namlu
         this.armR.rotation.x = -1.24 + pitch * 0.35 - slash * 0.65;
-        this.armR.rotation.y = -0.32 - slash * 0.55;
-        this.elbowR.rotation.x = -0.5 + slash * 0.45;
-        this.armL.rotation.x = -0.75 + s * swing * 0.25;
-        this.armL.rotation.y = 0.28;
-        this.elbowL.rotation.x = -0.65;
-        this.gun.position.set(0.56 - slash * 0.2, 1.28 + bobGun - slash * 0.05, 0.58 + slash * 0.24);
-        this.gun.rotation.set(-0.28 - pitch * 0.5 + slash * 0.75, 0.35 - slash * 0.65, -0.22 + slash * 0.55);
+        this.armR.rotation.y = -0.26 - slash * 0.55;
+        this.elbowR.rotation.x = -0.48 + slash * 0.45;
+        this.armL.rotation.x = -0.72 + s * swing * 0.25;
+        this.armL.rotation.y = 0.26;
+        this.elbowL.rotation.x = -0.62;
+        this.gun.position.set(0.42 - slash * 0.16, 1.26 + bobGun - slash * 0.05, 0.50 + slash * 0.22);
+        this.gun.rotation.set(-0.28 - pitch * 0.5 + slash * 0.75, 0.32 - slash * 0.65, -0.22 + slash * 0.55);
       } else if (this.aiming) {
-        // Nişan alma (ADS): silah sağ omuz hizasında ileri uzanır
-        this.armR.rotation.x = -1.45 + pitch * 0.45;
-        this.armR.rotation.y = -0.14;
-        this.elbowR.rotation.x = -0.45;
-        this.armL.rotation.x = -1.32 + pitch * 0.45;
-        this.armL.rotation.y = 0.52;
-        this.armL.rotation.z = -0.1;
-        this.elbowL.rotation.x = -0.88;
-        this.gun.position.set(0.42, 1.34 + bobGun * 0.4, 0.52 - slash * 0.06);
-        this.gun.rotation.set(-pitch * 0.85 - slash * 0.12, -0.04, 0);
+        // Temiz nişan alma duruşu: silah omuz ve göz hizasında doğrudan ileri hizalanır.
+        this.armR.rotation.x = -1.48 + pitch * 0.48;
+        this.armR.rotation.y = -0.10;
+        this.elbowR.rotation.x = -0.40;
+        this.armL.rotation.x = -1.34 + pitch * 0.48;
+        this.armL.rotation.y = 0.48;
+        this.armL.rotation.z = -0.08;
+        this.elbowL.rotation.x = -0.82;
+        this.gun.position.set(0.30, 1.33 + bobGun * 0.35, 0.46 - slash * 0.05);
+        this.gun.rotation.set(-pitch * 0.85 - slash * 0.10, -0.02, 0);
       } else {
-        // Taktik hazır tutuş: yürürken ve dururken iki el silahta, 3. şahısta gövdenin sağında net görünür
         this.armR.rotation.x = -1.24 + pitch * 0.35 + s * swing * 0.08;
-        this.armR.rotation.y = -0.16;
-        this.elbowR.rotation.x = -0.52;
+        this.armR.rotation.y = -0.12;
+        this.elbowR.rotation.x = -0.50;
         this.armL.rotation.x = -1.16 + pitch * 0.35 - s * swing * 0.08;
-        this.armL.rotation.y = 0.52;
-        this.elbowL.rotation.x = -0.78;
-        this.gun.position.set(0.45, 1.26 + bobGun, 0.5 - slash * 0.06);
-        this.gun.rotation.set(-0.04 - pitch * 0.65 - slash * 0.12, -0.06, 0);
+        this.armL.rotation.y = 0.46;
+        this.elbowL.rotation.x = -0.74;
+        this.gun.position.set(0.34, 1.24 + bobGun, 0.44 - slash * 0.05);
+        this.gun.rotation.set(-0.04 - pitch * 0.65 - slash * 0.10, -0.05, 0);
       }
     }
 
@@ -688,7 +948,6 @@ export class Character {
       this.kneeL.rotation.x = 1.4;
       this.kneeR.rotation.x = 1.32;
       if (p.seat === 0) {
-        // Sürücü elleri gidonda/dümende
         this.armL.rotation.x = -0.82;
         this.armR.rotation.x = -0.88;
         this.armL.rotation.y = 0.18;
@@ -696,13 +955,12 @@ export class Character {
         this.elbowL.rotation.x = -0.62;
         this.elbowR.rotation.x = -0.58;
       } else {
-        // Tekne yolcu nişancıları (Seat 1 & Seat 2) silahlarını ellerinde tutar
         this.armR.rotation.x = -1.28 + pitch * 0.35;
         this.armL.rotation.x = -1.18 + pitch * 0.35;
-        this.armL.rotation.y = 0.48;
+        this.armL.rotation.y = 0.44;
         this.elbowR.rotation.x = -0.52;
-        this.elbowL.rotation.x = -0.78;
-        this.gun.position.set(0.32, 1.25, 0.45);
+        this.elbowL.rotation.x = -0.74;
+        this.gun.position.set(0.28, 1.24, 0.42);
         this.gun.rotation.set(-pitch * 0.7, 0, 0);
       }
       this.body.rotation.x = 0.08;
@@ -811,7 +1069,7 @@ export class CharacterManager {
 
   update(players, localId, dt, localThirdPersonState = null, camPos = null, scoped = false) {
     const seen = new Set();
-    // Normal bakışta 300m, dürbün açıkken 680m culling (normal oyunda draw call'ları 3x düşürür).
+    // Normal bakışta 300m, dürbün açıkken 680m culling (draw call bütçesini korur).
     const maxVisD2 = scoped ? 680 * 680 : 300 * 300;
     for (const p of players) {
       if (p.id === localId) continue;
@@ -821,15 +1079,21 @@ export class CharacterManager {
         ch = new Character(this.scene, p);
         this.characters.set(p.id, ch);
       }
+      const corpseDone = !p.alive && !ch.wasAlive && ch.deathElapsed >= CORPSE_DURATION;
+      if (corpseDone) {
+        ch.root.visible = false;
+        continue;
+      }
       if (camPos) {
         const dx = p.x - camPos.x;
         const dz = p.z - camPos.z;
         const d2 = dx * dx + dz * dz;
         if (d2 > maxVisD2) {
           ch.root.visible = false;
+          if (!p.alive) ch.deathElapsed += dt;
           continue;
         }
-        const wantShadow = d2 < 90 * 90;
+        const wantShadow = p.alive && d2 < 90 * 90;
         if (ch._shadowOn !== wantShadow) {
           ch._shadowOn = wantShadow;
           ch.root.traverse((o) => { if (o.isMesh) o.castShadow = wantShadow; });

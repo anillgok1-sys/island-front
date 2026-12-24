@@ -8,7 +8,7 @@ import { Game } from '../server/game.js';
 import { NET, PLAYER } from '../shared/config.js';
 import { ZONES, heightAt } from '../shared/map.js';
 import {
-  weaponFor, pelletDirs, sanitizeSeed, playerHitParts,
+  weaponFor, pelletDirs, sanitizeSeed, playerHitParts, WEAPON_ORDER,
 } from '../shared/weapons.js';
 
 function r2(v) {
@@ -272,10 +272,11 @@ test('Gecikme telafisi: geçmiş konum 250 ms tavanına kadar vurulur, tavan öt
   game.onShoot(shooter, { dx: dir500.x, dy: dir500.y, dz: dir500.z, seed: 1, viewTime: now - 500 });
   assert.equal(target.hp, PLAYER.maxHealth, `${NET.maxLagCompMs} ms tavanı ötesindeki geçmiş konum vurulamamalı`);
 
-  // RTT + interpDelay geri dönüş yolu: rtt=146 -> 73 + 77 = 150 ms geri sarım.
+  // RTT + interpDelay geri dönüş yolu: rtt = (150 - interpDelayMs) * 2 -> 150 ms geri sarım.
   shooter.lastShotAt = 0;
   shooter.ammo = weaponFor('sniper').magSize;
-  game.onShoot(shooter, { dx: dir150.x, dy: dir150.y, dz: dir150.z, seed: 1, rtt: 146 });
+  const rttFor150 = Math.round((150 - NET.interpDelayMs) * 2);
+  game.onShoot(shooter, { dx: dir150.x, dy: dir150.y, dz: dir150.z, seed: 1, rtt: rttFor150 });
   assert.ok(target.hp < PLAYER.maxHealth, 'rtt fallback 150 ms önceki konumu vurmalı');
 
   // Gelecek viewTime değeri now değerine kırpılmalı.
@@ -392,5 +393,15 @@ test('Koşarak ateş: tüm silahlarda koşma/yürüme sırasında hedef güvenil
     );
     game.removePlayer(shooter.id, false);
     game.removePlayer(target.id, false);
+  }
+});
+
+test('Fiziksel mermi balistik parametreleri ve 20 Hz ağ ayarı tanımlı', () => {
+  assert.equal(NET.snapshotHz, 20);
+  assert.equal(NET.interpDelayMs, 52);
+  for (const id of WEAPON_ORDER) {
+    const w = weaponFor(id);
+    assert.ok(Number.isFinite(w.projSpeed) && w.projSpeed >= 100, `${id} projSpeed geçerli olmalı`);
+    assert.ok(Number.isFinite(w.projGravity) && w.projGravity >= 0, `${id} projGravity geçerli olmalı`);
   }
 });

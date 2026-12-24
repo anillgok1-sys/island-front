@@ -9,11 +9,11 @@ export const WORLD = {
 
 export const NET = {
   inputHz: 20,
-  snapshotHz: 12,
+  snapshotHz: 20,
   botHz: 10,
   zoneHz: 10,
-  // İstemci uzak oyuncuları 1 - exp(-13 * dt) ile yumuşatır (~77 ms gecikme).
-  interpDelayMs: 77,
+  // İstemci uzak oyuncuları 1 - exp(-18 * dt) ile yumuşatır (~52 ms gecikme).
+  interpDelayMs: 52,
   maxLagCompMs: 250,
   historyMs: 1000,
 };

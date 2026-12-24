@@ -19,7 +19,7 @@ import { SSRLitePass } from './ssr-lite.js';
 import { Input } from './input.js';
 import { AudioSystem } from './audio.js';
 
-const BASE_FOV = 78;
+const BASE_FOV = 80;
 const BASE_MOUSE_SENS = 0.0021;
 
 // Yaya fizik ayarları
@@ -1447,7 +1447,7 @@ export class Game {
       wz /= wl;
     }
 
-    const accel = this.onGround ? (this.swimming ? 9 : 16) : 3.4;
+    const accel = this.onGround ? (this.swimming ? 10 : 22) : 4.2;
     const k = 1 - Math.exp(-accel * dt);
     this.velocity.x += (wx * maxSpeed - this.velocity.x) * k;
     this.velocity.z += (wz * maxSpeed - this.velocity.z) * k;
@@ -1880,20 +1880,15 @@ export class Game {
       return;
     }
 
-    const speed = Math.hypot(this.velocity.x, this.velocity.z);
-    const bobScale = this.aiming ? 0.15 : 1;
-    const bobAmount = this.onGround && !this.swimming
-      ? Math.min(1, speed / PLAYER.walkSpeed) * (this.sprinting ? 0.022 : 0.016) * bobScale
-      : 0;
-    const bobY = Math.sin(this.bobPhase * 2) * bobAmount;
-    const roll = this.aiming ? 0 : Math.sin(this.bobPhase) * bobAmount * 0.08;
+    // Redcoats tarzı kaya gibi sabit 1. şahıs kamera: nişangâh koşarken/ateş ederken sallanmaz.
+    // Dokunsal koşu/nişan salınımı yalnızca 1P silah modelinde (weapons.js) uygulanır.
     this.camera.position.set(
       this.localPos.x,
-      this.localPos.y + eyeHeight + bobY,
+      this.localPos.y + eyeHeight,
       this.localPos.z,
     );
     this.camera.rotation.order = 'YXZ';
-    this.camera.rotation.set(totalPitch, totalYaw, roll);
+    this.camera.rotation.set(totalPitch, totalYaw, 0);
   }
 
   emitInputPacket() {
@@ -2094,6 +2089,9 @@ export class Game {
     this.updateVehiclePrompt(dt);
     this.updateWeaponState(dt, mouse);
     this.updateCamera(dt);
+    if (this.world?.setCameraUnderwater) {
+      this.world.setCameraUnderwater(this.camera.position.y < WORLD.waterLevel);
+    }
     this.sendInput(dt);
 
     if (this.snapshot) {

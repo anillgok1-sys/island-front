@@ -10,6 +10,17 @@ const _tmpEnd = new THREE.Vector3();
 const _tmpMuzzle = new THREE.Vector3();
 const _tmpDir = new THREE.Vector3();
 const _tmpShort = new THREE.Vector3();
+const _tmpLookTarget = new THREE.Vector3();
+
+const PROJ_TRAIL_VERTS = 5;
+const PROJ_POOL_SIZE = 48;
+const LOCAL_MAX_ARRIVAL = 0.14;
+const SHOTGUN_AIR_DIST = 22;
+
+const SPARK_COLORS = [
+  [1.0, 0.88, 0.52],
+  [1.0, 0.68, 0.28],
+];
 
 const BLOOD_COLORS = [
   [0.92, 0.025, 0.02],
@@ -69,15 +80,15 @@ function createParticlePool(scene, capacity, size, opacity, map) {
   };
 }
 
-function closestDistToSegment(cx, cy, cz, ax, ay, az, bx, by, bz) {
+function closestDistToSegment(cx, cy, cz, ax, ay, az, bx, by, bz, minT = 0.02) {
   const vx = bx - ax;
   const vy = by - ay;
   const vz = bz - az;
   const lenSq = vx * vx + vy * vy + vz * vz;
   if (lenSq < 1e-4) return Infinity;
   const t = ((cx - ax) * vx + (cy - ay) * vy + (cz - az) * vz) / lenSq;
-  // Mermi atıcının namlusunda (t<=0.02) kameranın arkasında/yanındaysa vızıltı çalma.
-  if (t <= 0.02) return Infinity;
+  // Mermi atıcının namlusunda (t<=minT) kameranın arkasında/yanındaysa vızıltı çalma.
+  if (t <= minT) return Infinity;
   const tc = t > 1 ? 1 : t;
   const px = ax + vx * tc;
   const py = ay + vy * tc;
@@ -307,14 +318,77 @@ export class WeaponSystem {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
       const mat = new THREE.LineBasicMaterial({
-        color: 0xffdd9a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false,
+        color: 0xf7f0dc, transparent: true, opacity: 0, blending: THREE.NormalBlending, depthWrite: false,
       });
       const line = new THREE.Line(geo, mat);
       line.visible = false;
       line.frustumCulled = false;
       line.renderOrder = 4;
       this.scene.add(line);
-      this.tracers.push({ line, life: 0, max: 0.09, baseOpacity: 0.65 });
+      this.tracers.push({ line, life: 0, max: 0.35, baseOpacity: 0.38 });
+    }
+
+    // Havuzlanmış, sıfır-tahsisli fiziksel balistik mermi sistemi (çekirdek + parabolik buhar/iz şeridi).
+    this.projCoreGeo = new THREE.CylinderGeometry(0.014, 0.022, 1, 5);
+    this.projCoreGeo.rotateX(Math.PI / 2);
+    this.projectiles = [];
+    for (let i = 0; i < PROJ_POOL_SIZE; i++) {
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xfff3c8,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const core = new THREE.Mesh(this.projCoreGeo, coreMat);
+      core.visible = false;
+      core.frustumCulled = false;
+      core.renderOrder = 5;
+      this.scene.add(core);
+
+      const trailGeo = new THREE.BufferGeometry();
+      const trailPos = new Float32Array(PROJ_TRAIL_VERTS * 3);
+      const trailCol = new Float32Array(PROJ_TRAIL_VERTS * 3);
+      trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
+      trailGeo.setAttribute('color', new THREE.BufferAttribute(trailCol, 3));
+      const trailMat = new THREE.LineBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const trail = new THREE.Line(trailGeo, trailMat);
+      trail.visible = false;
+      trail.frustumCulled = false;
+      trail.renderOrder = 4;
+      this.scene.add(trail);
+
+      this.projectiles.push({
+        core,
+        trail,
+        trailPos,
+        trailCol,
+        active: false,
+        impacted: false,
+        age: 0,
+        travelTime: 0.1,
+        fadeTime: 0.06,
+        sx: 0, sy: 0, sz: 0,
+        ex: 0, ey: 0, ez: 0,
+        px: 0, py: 0, pz: 0,
+        arcLift: 0,
+        tailFrac: 0.35,
+        coreRadius: 1,
+        coreLen: 1,
+        coreR: 1, coreG: 0.94, coreB: 0.78,
+        trailOpacity: 0.85,
+        impactType: '',
+        impactScale: 1,
+        playImpactAudio: false,
+        canFlyby: false,
+        flybyPlayed: false,
+      });
     }
 
     this.maxParticles = 350;
@@ -426,41 +500,55 @@ export class WeaponSystem {
     const list = Array.isArray(hitPoints) ? hitPoints : [hitPoints || { point: this.traceVisual(origin, dir, w.range), type: hitType }];
     let playerBursts = 0;
     let worldBursts = 0;
-    let worldAudioPlayed = false;
+    let worldAudioQueued = false;
     const maxPlayerBursts = isShotgun ? 2 : 1;
     const maxWorldBursts = isShotgun ? 3 : 1;
-    const tracerOpacity = isShotgun ? 0.24 : (w.scope ? 0.80 : 0.65);
-    const tracerLife = isShotgun ? 0.055 : (w.scope ? 0.13 : 0.09);
-    const tracerColor = isShotgun ? 0xffcf88 : 0xffdd9a;
 
     for (const item of list) {
       const end = item && item.isVector3 ? item : (item && item.point ? item.point : this.traceVisual(origin, dir, w.range));
       const type = item && item.type ? item.type : hitType;
+      let targetX = end.x;
+      let targetY = end.y;
+      let targetZ = end.z;
       if (isShotgun && type === 'air') {
-        // Iskalanan saçmalar için kısa ve soluk iz; haritayı boyamasın.
         const segLen = muzzle.distanceTo(end);
-        if (segLen > 12) {
-          _tmpShort.copy(end).sub(muzzle).multiplyScalar(12 / segLen).add(muzzle);
-          this.spawnTracer(muzzle, _tmpShort, 0.14, 0.045, tracerColor);
-        } else {
-          this.spawnTracer(muzzle, end, 0.16, 0.045, tracerColor);
+        if (segLen > SHOTGUN_AIR_DIST) {
+          _tmpShort.copy(end).sub(muzzle).multiplyScalar(SHOTGUN_AIR_DIST / segLen).add(muzzle);
+          targetX = _tmpShort.x;
+          targetY = _tmpShort.y;
+          targetZ = _tmpShort.z;
         }
-      } else {
-        this.spawnTracer(muzzle, end, tracerOpacity, tracerLife, tracerColor);
       }
+      let burstType = '';
+      let playAudio = false;
       if (type === 'player' && playerBursts < maxPlayerBursts) {
         playerBursts++;
-        this.spawnImpact(end, 'player', isShotgun ? 0.85 : 1);
+        burstType = 'player';
       } else if (type === 'world') {
         if (worldBursts < maxWorldBursts) {
           worldBursts++;
-          this.spawnImpact(end, 'world', isShotgun ? 0.75 : 1);
+          burstType = 'world';
         }
-        if (!worldAudioPlayed) {
-          worldAudioPlayed = true;
-          this.audio.groundImpact(this.camera.position.distanceTo(end));
+        if (!worldAudioQueued) {
+          worldAudioQueued = true;
+          playAudio = true;
         }
       }
+      if (w.scope) {
+        // Keskin nişancı (SR-7): ~0.35 sn sönümlenen beyaz-altın süpersonik buhar izi.
+        _tmpEnd.set(targetX, targetY, targetZ);
+        this.spawnTracer(muzzle, _tmpEnd, 0.42, 0.35, 0xfaf0d2);
+      }
+      this.spawnProjectile(
+        muzzle.x, muzzle.y, muzzle.z,
+        targetX, targetY, targetZ,
+        w,
+        burstType,
+        isShotgun ? 0.78 : 1,
+        playAudio,
+        true,
+        false,
+      );
     }
     return list[0];
   }
@@ -483,16 +571,6 @@ export class WeaponSystem {
       return;
     }
 
-    // Düşman mermisi kameraya 5 m içinden geçerse bir kez vızıltı çal.
-    if (dist > 3.0) {
-      let bestFlyby = Infinity;
-      for (const e of endpoints) {
-        const d = closestDistToSegment(camPos.x, camPos.y, camPos.z, _tmpOrigin.x, _tmpOrigin.y, _tmpOrigin.z, e[0], e[1], e[2]);
-        if (d < bestFlyby) bestFlyby = d;
-      }
-      if (bestFlyby < 5.0) this.audio.flyby(bestFlyby);
-    }
-
     if (dist < 80) {
       this.showFlash(_tmpOrigin, isShotgun);
       if (isShotgun && dist < 50 && endpoints.length > 0) {
@@ -505,39 +583,129 @@ export class WeaponSystem {
       }
     }
 
-    const tracerOpacity = isShotgun ? 0.20 : (w.scope ? 0.72 : 0.58);
-    const tracerLife = isShotgun ? 0.05 : (w.scope ? 0.12 : 0.085);
-    const tracerColor = isShotgun ? 0xffcf88 : 0xffdd9a;
     const airCutoff = w.range - 0.5;
     let impactCount = 0;
     const maxImpacts = isShotgun ? 2 : 1;
-    let worldAudioPlayed = false;
+    let worldAudioQueued = false;
+    const allowFlyby = dist > 3.0;
 
-    for (const e of endpoints) {
+    for (let i = 0; i < endpoints.length; i++) {
+      const e = endpoints[i];
       _tmpEnd.set(e[0], e[1], e[2]);
       const segLen = _tmpOrigin.distanceTo(_tmpEnd);
       const isAirMiss = segLen >= airCutoff;
-      if (isShotgun && isAirMiss && segLen > 12) {
-        _tmpShort.copy(_tmpEnd).sub(_tmpOrigin).multiplyScalar(12 / segLen).add(_tmpOrigin);
-        this.spawnTracer(_tmpOrigin, _tmpShort, 0.13, 0.04, tracerColor);
-      } else {
-        this.spawnTracer(_tmpOrigin, _tmpEnd, isAirMiss && isShotgun ? 0.15 : tracerOpacity, tracerLife, tracerColor);
+      let targetX = e[0];
+      let targetY = e[1];
+      let targetZ = e[2];
+      if (isShotgun && isAirMiss && segLen > SHOTGUN_AIR_DIST) {
+        _tmpShort.copy(_tmpEnd).sub(_tmpOrigin).multiplyScalar(SHOTGUN_AIR_DIST / segLen).add(_tmpOrigin);
+        targetX = _tmpShort.x;
+        targetY = _tmpShort.y;
+        targetZ = _tmpShort.z;
       }
       // Sunucu hit tipi tüm atışı temsil eder; menzil sonundaki hava ıskalarına kan/toz çizme.
+      let burstType = '';
+      let playAudio = false;
       if (!isAirMiss && (msg.hit === 'player' || msg.hit === 'world')) {
         if (impactCount < maxImpacts) {
           impactCount++;
-          this.spawnImpact(_tmpEnd, msg.hit === 'player' ? 'player' : 'world', isShotgun ? 0.8 : 1);
+          burstType = msg.hit === 'player' ? 'player' : 'world';
         }
-        if (msg.hit === 'world' && !worldAudioPlayed) {
-          const hitDist = camPos.distanceTo(_tmpEnd);
-          if (hitDist < 42) {
-            worldAudioPlayed = true;
-            this.audio.groundImpact(hitDist);
-          }
+        if (msg.hit === 'world' && !worldAudioQueued && camPos.distanceTo(_tmpEnd) < 42) {
+          worldAudioQueued = true;
+          playAudio = true;
         }
       }
+      if (w.scope) {
+        _tmpEnd.set(targetX, targetY, targetZ);
+        this.spawnTracer(_tmpOrigin, _tmpEnd, 0.36, 0.35, 0xfaf0d2);
+      }
+      this.spawnProjectile(
+        _tmpOrigin.x, _tmpOrigin.y, _tmpOrigin.z,
+        targetX, targetY, targetZ,
+        w,
+        burstType,
+        isShotgun ? 0.78 : 1,
+        playAudio,
+        false,
+        allowFlyby && (!isShotgun || i === 0),
+      );
     }
+  }
+
+  spawnProjectile(
+    sx, sy, sz, ex, ey, ez, w,
+    impactType = '', impactScale = 1, playImpactAudio = false,
+    isLocal = false, canFlyby = false,
+  ) {
+    let slot = null;
+    let bestScore = -1;
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const cand = this.projectiles[i];
+      if (!cand.active) { slot = cand; break; }
+      const score = cand.age / (cand.travelTime + cand.fadeTime);
+      if (score > bestScore) { bestScore = score; slot = cand; }
+    }
+    const p = slot;
+    const dx = ex - sx;
+    const dy = ey - sy;
+    const dz = ez - sz;
+    const dist = Math.hypot(dx, dy, dz);
+    const speed = w.projSpeed || 180;
+    const grav = w.projGravity || 4.0;
+    const physTime = Math.max(0.012, dist / speed);
+    const travelTime = isLocal ? Math.min(LOCAL_MAX_ARRIVAL, physTime) : physTime;
+    const isShotgun = w.pellets > 1;
+    const isSniper = !!w.scope;
+
+    p.active = true;
+    p.impacted = false;
+    p.age = 0;
+    p.travelTime = travelTime;
+    p.fadeTime = isSniper ? 0.34 : (isShotgun ? 0.045 : 0.07);
+    p.sx = sx; p.sy = sy; p.sz = sz;
+    p.ex = ex; p.ey = ey; p.ez = ez;
+    p.px = sx; p.py = sy; p.pz = sz;
+    p.arcLift = Math.min(2.2, 0.5 * grav * physTime * physTime);
+    p.tailFrac = isSniper ? 0.55 : (isShotgun ? 0.24 : 0.36);
+    p.coreRadius = isShotgun ? 0.72 : (isSniper ? 1.25 : 1.0);
+    p.coreLen = isShotgun ? 0.48 : (isSniper ? 2.5 : (w.id === 'lmg' ? 1.25 : 0.95));
+    if (isSniper) {
+      p.coreR = 1.0; p.coreG = 0.96; p.coreB = 0.84;
+      p.trailOpacity = 0.90;
+      p.core.material.color.setHex(0xfff7dd);
+    } else if (isShotgun) {
+      p.coreR = 1.0; p.coreG = 0.78; p.coreB = 0.42;
+      p.trailOpacity = 0.62;
+      p.core.material.color.setHex(0xffd080);
+    } else {
+      p.coreR = 1.0; p.coreG = 0.90; p.coreB = 0.62;
+      p.trailOpacity = 0.78;
+      p.core.material.color.setHex(0xffeba8);
+    }
+    p.impactType = impactType;
+    p.impactScale = impactScale;
+    p.playImpactAudio = playImpactAudio;
+    p.canFlyby = canFlyby;
+    p.flybyPlayed = false;
+
+    p.core.position.set(sx, sy, sz);
+    p.core.material.opacity = 0.96;
+    p.core.visible = true;
+    p.trail.material.opacity = p.trailOpacity;
+    p.trail.visible = true;
+    // İlk karede başlangıç konumuna sıfırla (eski atış kalıntısını gizle).
+    for (let j = 0; j < PROJ_TRAIL_VERTS; j++) {
+      const j3 = j * 3;
+      p.trailPos[j3] = sx;
+      p.trailPos[j3 + 1] = sy;
+      p.trailPos[j3 + 2] = sz;
+      p.trailCol[j3] = 0;
+      p.trailCol[j3 + 1] = 0;
+      p.trailCol[j3 + 2] = 0;
+    }
+    p.trail.geometry.attributes.position.needsUpdate = true;
+    p.trail.geometry.attributes.color.needsUpdate = true;
   }
 
   showFlash(pos, isShotgun = false) {
@@ -612,19 +780,19 @@ export class WeaponSystem {
 
   spawnMuzzleSmoke(pos, dir) {
     this.spawnPuff(
-      pos.x + dir.x * 0.14, pos.y + dir.y * 0.14, pos.z + dir.z * 0.14,
-      0xd4d8da, 0.24, 0.92, 0.42, 0.40,
-      dir.x * 1.1, dir.y * 0.4 + 0.55, dir.z * 1.1,
+      pos.x + dir.x * 0.16, pos.y + dir.y * 0.16, pos.z + dir.z * 0.16,
+      0xd8dcde, 0.16, 0.54, 0.24, 0.30,
+      dir.x * 1.4, dir.y * 0.4 + 0.45, dir.z * 1.4,
     );
     for (let i = 0; i < 4; i++) {
       const c = SMOKE_COLORS[i & 1];
       this.pushParticle(
         this.dustPool,
         pos.x + dir.x * 0.12, pos.y + dir.y * 0.12, pos.z + dir.z * 0.12,
-        dir.x * (0.9 + Math.random() * 1.1) + (Math.random() - 0.5) * 0.7,
-        dir.y * 0.5 + 0.35 + Math.random() * 0.6,
-        dir.z * (0.9 + Math.random() * 1.1) + (Math.random() - 0.5) * 0.7,
-        0.35 + Math.random() * 0.25, -0.6,
+        dir.x * (1.2 + Math.random() * 1.3) + (Math.random() - 0.5) * 0.65,
+        dir.y * 0.5 + 0.3 + Math.random() * 0.55,
+        dir.z * (1.2 + Math.random() * 1.3) + (Math.random() - 0.5) * 0.65,
+        0.19 + Math.random() * 0.15, -0.5,
         c[0], c[1], c[2],
       );
     }
@@ -661,6 +829,19 @@ export class WeaponSystem {
           0.38 + Math.random() * 0.35, 6.2,
           c[0], c[1], c[2],
         );
+      }
+      if (scale >= 0.75) {
+        for (let i = 0; i < 2; i++) {
+          const s = SPARK_COLORS[i & 1];
+          this.pushParticle(
+            this.dustPool, x, y + 0.05, z,
+            (Math.random() - 0.5) * 5.2,
+            1.6 + Math.random() * 2.8,
+            (Math.random() - 0.5) * 5.2,
+            0.14 + Math.random() * 0.08, 11.5,
+            s[0], s[1], s[2],
+          );
+        }
       }
     }
   }
@@ -811,6 +992,82 @@ export class WeaponSystem {
         t.life -= dt;
         t.line.material.opacity = Math.max(0, t.life / t.max) * t.baseOpacity;
         if (t.life <= 0) t.line.visible = false;
+      }
+    }
+
+    const camPos = this.camera.position;
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const p = this.projectiles[i];
+      if (!p.active) continue;
+      p.age += dt;
+      const dx = p.ex - p.sx;
+      const dy = p.ey - p.sy;
+      const dz = p.ez - p.sz;
+
+      if (!p.impacted) {
+        const u = Math.min(1, p.age / p.travelTime);
+        const cx = p.sx + dx * u;
+        const cy = p.sy + dy * u + p.arcLift * u * (1 - u);
+        const cz = p.sz + dz * u;
+
+        if (p.canFlyby && !p.flybyPlayed && u > 0.02) {
+          const d = closestDistToSegment(camPos.x, camPos.y, camPos.z, p.px, p.py, p.pz, cx, cy, cz, 0);
+          if (d < 5.0) {
+            p.flybyPlayed = true;
+            this.audio.flyby(d);
+          }
+        }
+
+        const camDist = Math.hypot(cx - camPos.x, cy - camPos.y, cz - camPos.z);
+        const distScale = clamp(1 + camDist * 0.004, 1.0, 2.5);
+        p.core.position.set(cx, cy, cz);
+        p.core.scale.set(p.coreRadius * distScale, p.coreRadius * distScale, p.coreLen * (0.85 + distScale * 0.2));
+        const invT = 1 / p.travelTime;
+        const vx = dx * invT;
+        const vy = (dy + p.arcLift * (1 - 2 * u)) * invT;
+        const vz = dz * invT;
+        _tmpLookTarget.set(cx + vx, cy + vy, cz + vz);
+        p.core.lookAt(_tmpLookTarget);
+
+        const uStart = Math.max(0, u - p.tailFrac);
+        const uSpan = u - uStart;
+        for (let j = 0; j < PROJ_TRAIL_VERTS; j++) {
+          const k = j / (PROJ_TRAIL_VERTS - 1);
+          const uk = uStart + uSpan * k;
+          const j3 = j * 3;
+          p.trailPos[j3] = p.sx + dx * uk;
+          p.trailPos[j3 + 1] = p.sy + dy * uk + p.arcLift * uk * (1 - uk);
+          p.trailPos[j3 + 2] = p.sz + dz * uk;
+          const fade = k * k;
+          p.trailCol[j3] = p.coreR * fade;
+          p.trailCol[j3 + 1] = p.coreG * fade;
+          p.trailCol[j3 + 2] = p.coreB * fade;
+        }
+        p.trail.geometry.attributes.position.needsUpdate = true;
+        p.trail.geometry.attributes.color.needsUpdate = true;
+        p.px = cx; p.py = cy; p.pz = cz;
+
+        if (u >= 1) {
+          p.impacted = true;
+          p.core.visible = false;
+          if (p.impactType) {
+            _tmpEnd.set(p.ex, p.ey, p.ez);
+            this.spawnImpact(_tmpEnd, p.impactType, p.impactScale);
+          }
+          if (p.playImpactAudio) {
+            this.audio.groundImpact(Math.hypot(camPos.x - p.ex, camPos.y - p.ey, camPos.z - p.ez));
+          }
+        }
+      } else {
+        const fadeAge = p.age - p.travelTime;
+        if (fadeAge >= p.fadeTime) {
+          p.active = false;
+          p.core.visible = false;
+          p.trail.visible = false;
+          continue;
+        }
+        const rem = 1 - fadeAge / p.fadeTime;
+        p.trail.material.opacity = p.trailOpacity * rem * rem;
       }
     }
 

@@ -30,6 +30,8 @@ export const WEAPONS = {
     crosshair: 'cross',
     color: '#e8c46a',
     audio: 'pistol',
+    projSpeed: 170,
+    projGravity: 4.5,
     starterScooter: true,
   },
   shotgun: {
@@ -62,6 +64,8 @@ export const WEAPONS = {
     crosshair: 'shotgun',
     color: '#d8a25a',
     audio: 'shotgun',
+    projSpeed: 145,
+    projGravity: 6.0,
     starterScooter: false,
   },
   sniper: {
@@ -94,6 +98,8 @@ export const WEAPONS = {
     crosshair: 'sniper',
     color: '#9fb7c9',
     audio: 'sniper',
+    projSpeed: 340,
+    projGravity: 2.5,
     starterScooter: false,
   },
   lmg: {
@@ -126,6 +132,8 @@ export const WEAPONS = {
     crosshair: 'lmg',
     color: '#a9b36b',
     audio: 'lmg',
+    projSpeed: 195,
+    projGravity: 4.0,
     starterScooter: false,
   },
   knife: {
