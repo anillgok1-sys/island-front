@@ -57,7 +57,7 @@ function buildPistol() {
   const muzzle = new THREE.Object3D();
   muzzle.position.set(0, 0.02, -0.27);
   g.add(muzzle);
-  return { group: g, muzzle, hip: new THREE.Vector3(0.19, -0.18, -0.45), ads: new THREE.Vector3(0.0, -0.095, -0.36) };
+  return { group: g, muzzle, hip: new THREE.Vector3(0.16, -0.18, -0.49), ads: new THREE.Vector3(0.0, -0.095, -0.36) };
 }
 
 function buildShotgun() {
@@ -171,7 +171,7 @@ export class WeaponSystem {
       knife: buildKnife(),
     };
     for (const [k, m] of Object.entries(this.models)) {
-      m.group.scale.setScalar(k === 'pistol' ? 0.54 : 0.48);
+      m.group.scale.setScalar(k === 'pistol' ? 0.48 : 0.46);
       m.group.position.copy(m.hip);
       m.group.visible = false;
       // Yalnızca metal ve çelik namlu yüzeyleri SSR maskesine girer (eldiven/ahşap değil).

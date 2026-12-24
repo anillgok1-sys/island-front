@@ -26,8 +26,8 @@ function hashCell(ix, iz, salt) {
   return (h >>> 0) / 4294967296;
 }
 
-const NEAR_GRASS_CELL = 1.35;
-const NEAR_GRASS_MAX = 2400;
+const NEAR_GRASS_CELL = 1.45;
+const NEAR_GRASS_MAX = 1100;
 
 function scaleGeometryUv(geo, su, sv) {
   const uv = geo.attributes.uv;
@@ -37,78 +37,34 @@ function scaleGeometryUv(geo, su, sv) {
   return geo;
 }
 
-// Yumuşak kenarlı (bevel) kutu; UV'ler yüz normaline göre dünya ölçeğinde (metre / tile).
-function createBevelBoxGeo(w, h, d, tile = 1, radius = 0.04) {
-  const r = Math.min(radius, w * 0.25, h * 0.25, d * 0.25);
-  const sw = w - 2 * r;
-  const sh = h - 2 * r;
-  const depth = d - 2 * r;
-  const cr = r * 0.6;
-  const shape = new THREE.Shape();
-  const x0 = -sw / 2;
-  const y0 = -sh / 2;
-  const x1 = sw / 2;
-  const y1 = sh / 2;
-  shape.moveTo(x0 + cr, y0);
-  shape.lineTo(x1 - cr, y0);
-  shape.quadraticCurveTo(x1, y0, x1, y0 + cr);
-  shape.lineTo(x1, y1 - cr);
-  shape.quadraticCurveTo(x1, y1, x1 - cr, y1);
-  shape.lineTo(x0 + cr, y1);
-  shape.quadraticCurveTo(x0, y1, x0, y1 - cr);
-  shape.lineTo(x0, y0 + cr);
-  shape.quadraticCurveTo(x0, y0, x0 + cr, y0);
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth,
-    bevelEnabled: true,
-    bevelThickness: r,
-    bevelSize: r,
-    bevelSegments: 2,
-    curveSegments: 1,
-    steps: 1,
-  });
-  // ExtrudeGeometry z'yi [0, depth] aralığında üretir; bevel ile birlikte [-d/2, d/2]'ye ortala.
-  geo.translate(0, 0, -depth / 2);
+// Dünya-ölçekli UV'li temiz kutu (12 üçgen: ExtrudeGeometry bevel'e göre 18x daha hafif).
+function createBevelBoxGeo(w, h, d, tile = 1) {
+  const geo = new THREE.BoxGeometry(w, h, d);
   const pos = geo.attributes.position;
-  const uv = new Float32Array(pos.count * 2);
-  const a = new THREE.Vector3();
-  const b = new THREE.Vector3();
-  const c = new THREE.Vector3();
-  const ab = new THREE.Vector3();
-  const ac = new THREE.Vector3();
-  const n = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i += 3) {
-    a.fromBufferAttribute(pos, i);
-    b.fromBufferAttribute(pos, i + 1);
-    c.fromBufferAttribute(pos, i + 2);
-    ab.subVectors(b, a);
-    ac.subVectors(c, a);
-    n.crossVectors(ab, ac);
-    const ax = Math.abs(n.x);
-    const ay = Math.abs(n.y);
-    const az = Math.abs(n.z);
-    for (let k = 0; k < 3; k++) {
-      const vi = i + k;
-      const x = pos.getX(vi);
-      const y = pos.getY(vi);
-      const z = pos.getZ(vi);
-      let u;
-      let v;
-      if (ay >= ax && ay >= az) {
-        u = x;
-        v = z;
-      } else if (ax >= az) {
-        u = z;
-        v = y;
-      } else {
-        u = x;
-        v = y;
-      }
-      uv[vi * 2] = u / tile;
-      uv[vi * 2 + 1] = v / tile;
+  const nor = geo.attributes.normal;
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < pos.count; i++) {
+    const ax = Math.abs(nor.getX(i));
+    const ay = Math.abs(nor.getY(i));
+    const az = Math.abs(nor.getZ(i));
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    let u;
+    let v;
+    if (ay >= ax && ay >= az) {
+      u = x;
+      v = z;
+    } else if (ax >= az) {
+      u = z;
+      v = y;
+    } else {
+      u = x;
+      v = y;
     }
+    uv.setXY(i, u / tile, v / tile);
   }
-  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  uv.needsUpdate = true;
   return geo;
 }
 
@@ -137,41 +93,30 @@ function mergeNonIndexedGeometries(geos) {
   return out;
 }
 
-// 3 çapraz karteden oluşan çim tutamı. Tüm normaller +Y'dir; her kartın iki yüzü de
-// ayrı üçgenlerle yazılır, böylece güneş her kartı eşit aydlatır ve arka yüz kararmaz.
+// 2 çapraz karttan oluşan hafif çim tutamı (8 üçgen/tutam: 36 -> 8 = 4.5x daha hafif).
+// İki yüz ayrı ön-yüz üçgenleriyle yazılır ki DoubleSide arka yüz normalini -Y'ye çevirip karartmasın.
 function createGrassCardGeo() {
   const W = 0.62;
   const H = 0.6;
-  const segs = 3;
   const pos = [];
   const nor = [];
   const uv = [];
   const idx = [];
-  const angles = [0, Math.PI / 3, (2 * Math.PI) / 3];
+  const angles = [0.25, Math.PI / 2 + 0.25];
   for (const ang of angles) {
     const ca = Math.cos(ang);
     const sa = Math.sin(ang);
     const base = pos.length / 3;
-    for (let r = 0; r <= segs; r++) {
-      const t = r / segs;
-      const y = t * H;
-      const halfW = (W / 2) * (1 - t * t * 0.35);
-      const bow = Math.sin(t * Math.PI) * 0.045;
-      for (let s = 0; s <= 1; s++) {
-        const lx = (s === 0 ? -halfW : halfW) + bow;
-        pos.push(lx * ca, y, lx * sa);
-        nor.push(0, 1, 0);
-        uv.push(s, t);
-      }
-    }
-    for (let r = 0; r < segs; r++) {
-      const a = base + r * 2;
-      const b = a + 1;
-      const c = a + 2;
-      const d = a + 3;
-      idx.push(a, b, c, b, d, c);
-      idx.push(a, c, b, b, c, d);
-    }
+    const hw = W * 0.5;
+    const tw = W * 0.34;
+    pos.push(-hw * ca, 0, -hw * sa);
+    pos.push(hw * ca, 0, hw * sa);
+    pos.push(-tw * ca, H, -tw * sa);
+    pos.push(tw * ca, H, tw * sa);
+    for (let k = 0; k < 4; k++) nor.push(0, 1, 0);
+    uv.push(0, 0, 1, 0, 0, 1, 1, 1);
+    idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+    idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -217,7 +162,7 @@ function createLeafCardGeo() {
 
 function createSculptedTreeTrunkGeo() {
   // Tabanı kök çıkıntılı, gövdesi hafif kıvrımlı ve üst kısmında 3 ana dal çatallanan ağaç gövdesi
-  const trunk = new THREE.CylinderGeometry(0.15, 0.38, 1.0, 10, 6);
+  const trunk = new THREE.CylinderGeometry(0.15, 0.38, 1.0, 7, 3);
   trunk.translate(0, 0.5, 0);
   const pos = trunk.attributes.position;
   for (let i = 0; i < pos.count; i++) {
@@ -246,7 +191,7 @@ function createSculptedTreeTrunkGeo() {
     { y: 0.74, yaw: 4.5, tilt: 0.64, len: 0.36, rTop: 0.04, rBot: 0.085 },
   ];
   for (const b of branchSpecs) {
-    const br = new THREE.CylinderGeometry(b.rTop, b.rBot, b.len, 7, 2);
+    const br = new THREE.CylinderGeometry(b.rTop, b.rBot, b.len, 5, 1);
     br.translate(0, b.len * 0.5, 0);
     br.rotateZ(b.tilt);
     br.rotateY(b.yaw);
@@ -258,7 +203,7 @@ function createSculptedTreeTrunkGeo() {
 
 function createSculptedPineBoughGeo() {
   // Etekleri sarkık dallı, katmanlı çam ibresi konisi
-  const cone = new THREE.ConeGeometry(1, 1, 14, 4);
+  const cone = new THREE.ConeGeometry(1, 1, 9, 2);
   cone.translate(0, 0.5, 0);
   const pos = cone.attributes.position;
   for (let i = 0; i < pos.count; i++) {
@@ -284,8 +229,8 @@ function createSculptedPineBoughGeo() {
 }
 
 function createSculptedCanopyGeo(seed = 1) {
-  // Küresel balon yerine yaprak kümeli organik ağaç tacı geometrisi
-  const geo = new THREE.IcosahedronGeometry(1, 2);
+  // Küresel balon yerine yaprak kümeli organik ağaç tacı geometrisi (80 üçgen: 4x daha hafif)
+  const geo = new THREE.IcosahedronGeometry(1, 1);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
@@ -305,7 +250,7 @@ function createSculptedCanopyGeo(seed = 1) {
 
 function createSculptedPalmTrunkGeo() {
   // Boğumlu, hafif kıvrımlı tropikal palmiye gövdesi + hindistancevizi salkımı
-  const trunk = new THREE.CylinderGeometry(0.13, 0.32, 1.0, 9, 14);
+  const trunk = new THREE.CylinderGeometry(0.13, 0.32, 1.0, 7, 7);
   trunk.translate(0, 0.5, 0);
   const pos = trunk.attributes.position;
   for (let i = 0; i < pos.count; i++) {
@@ -320,7 +265,7 @@ function createSculptedPalmTrunkGeo() {
   const parts = [trunk];
   for (let c = 0; c < 3; c++) {
     const a = (c / 3) * Math.PI * 2;
-    const nut = new THREE.IcosahedronGeometry(0.14, 1);
+    const nut = new THREE.IcosahedronGeometry(0.14, 0);
     nut.translate(Math.cos(a) * 0.13, 0.96, Math.sin(a) * 0.13);
     parts.push(nut);
   }
@@ -329,7 +274,7 @@ function createSculptedPalmTrunkGeo() {
 
 function createSculptedPalmFrondGeo() {
   // Yay gibi kıvrılan ve yanlara V-kesitli açılan gerçekçi palmiye yaprağı
-  const geo = new THREE.BoxGeometry(0.76, 0.05, 3.6, 4, 1, 9);
+  const geo = new THREE.BoxGeometry(0.76, 0.05, 3.6, 2, 1, 5);
   geo.translate(0, 0, 1.8);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
@@ -351,8 +296,8 @@ function createSculptedPalmFrondGeo() {
 }
 
 function createSculptedRockGeo(variant = 0) {
-  // 320 yüzeyli, katmanlı uçurum kesitli, zemine tam oturan kaya geometrisi
-  const geo = new THREE.IcosahedronGeometry(1, 2);
+  // 80 yüzeyli katmanlı kaya geometrisi + normalMap ile 4x daha hızlı vertex geçişi
+  const geo = new THREE.IcosahedronGeometry(1, 1);
   const pos = geo.attributes.position;
   const uv = new Float32Array(pos.count * 2);
   const s1 = 1.7 + variant * 1.31;
@@ -560,16 +505,16 @@ export class World {
     // 2048'lik harita bu alanda ~0.09 birim/teksel çözünürlük veriyor.
     const sun = new THREE.DirectionalLight(SUN_COLOR, 2.35);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.left = -95;
-    sun.shadow.camera.right = 95;
-    sun.shadow.camera.top = 95;
-    sun.shadow.camera.bottom = -95;
+    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.camera.left = -85;
+    sun.shadow.camera.right = 85;
+    sun.shadow.camera.top = 85;
+    sun.shadow.camera.bottom = -85;
     sun.shadow.camera.near = 1;
     sun.shadow.camera.far = 520;
-    sun.shadow.bias = -0.00035;
+    sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.45;
-    sun.shadow.radius = 2.2;
+    sun.shadow.radius = 1.8;
     sun.position.copy(SUN_OFFSET);
     this.scene.add(sun);
     this.scene.add(sun.target);
@@ -580,12 +525,11 @@ export class World {
     fill.position.set(-130, 90, -150);
     this.scene.add(fill);
     this.fill = fill;
-    this.shadowExtent = 95;
+    this.shadowExtent = 85;
+    this.flagTimer = 0;
   }
 
-  // Normal kalitede güneş gölgeleri cascade haritalarıyla (CSM) hesaplanır:
-  // yakın cascade keskin, uzak cascade geniş alanı kapsar; menüde tüm ada,
-  // oyunda oyuncunun çevresi aynı anda yüksek çözünürlüklü gölgelenir.
+  // Ultra kalitede güneş gölgeleri cascade haritalarıyla (CSM) hesaplanır.
   async setupCascadedShadows(camera) {
     if (this.csm) return;
     const { CSM } = await import('/vendor/jsm/csm/CSM.js');
@@ -595,7 +539,7 @@ export class World {
       cascades: 2,
       maxFar: 900,
       mode: 'practical',
-      shadowMapSize: 2048,
+      shadowMapSize: 1536,
       lightDirection: SUN_DIR.clone().negate(),
       lightIntensity: 2.35,
       lightNear: 1,
@@ -623,7 +567,7 @@ export class World {
   }
 
   isCsmQuality(level = this.quality) {
-    return level !== 'low' && level !== 'lowest';
+    return level === 'ultra';
   }
 
   // Yeni eklenen (araç/karakter) standart materyallere de CSM'yi uygular.
@@ -667,16 +611,19 @@ export class World {
   }
 
   skyCloudOctaves(level = this.quality) {
-    if (level === 'lowest') return 2;
-    if (level === 'low') return 3;
-    return 4;
+    if (level === 'lowest') return 1;
+    if (level === 'low') return 2;
+    if (level === 'ultra') return 4;
+    return 3;
   }
 
   buildSky() {
-    const geo = new THREE.SphereGeometry(3200, 40, 24);
+    const geo = new THREE.SphereGeometry(100, 24, 16);
     const mat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
+      depthTest: true,
+      depthFunc: THREE.LessEqualDepth,
       fog: false,
       defines: {
         CLOUD_OCTAVES: this.skyCloudOctaves(this.quality),
@@ -693,7 +640,11 @@ export class World {
         varying vec3 vDir;
         void main() {
           vDir = position;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          // Yalnızca yönelimi kullanıp z=w yaparak göğü sonsuz uzaklığa sabitler;
+          // opak arazi sonrası çizildiğinde erken-Z gökyüzü piksellerinin yarısını atlar.
+          vec3 rotated = mat3(viewMatrix) * position;
+          vec4 clip = projectionMatrix * vec4(rotated, 1.0);
+          gl_Position = clip.xyww;
         }
       `,
       fragmentShader: `
@@ -780,7 +731,8 @@ export class World {
     });
     const sky = new THREE.Mesh(geo, mat);
     sky.frustumCulled = false;
-    sky.renderOrder = -10;
+    // Opak geometriden (0) sonra, şeffaf sudan (2) önce çiz: erken-Z ile %50+ gök pikseli atlanır.
+    sky.renderOrder = 1;
     this.scene.add(sky);
     this.sky = sky;
     this.skyMat = mat;
@@ -788,8 +740,8 @@ export class World {
 
   buildTerrain() {
     const size = WORLD.size;
-    // 5 m ızgara (1600 / 320): görsel arazi fiziksel terrainHeightAt ile daha az sapar.
-    const segments = 320;
+    // 9.4 m ızgara (1500 / 160): 51k üçgen ile normal/detay dokusunu korurken 4x hafif.
+    const segments = 160;
     const geo = new THREE.PlaneGeometry(size, size, segments, segments);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
@@ -1285,8 +1237,10 @@ export class World {
       };
       cardMat.customProgramCacheKey = () => 'leaf-card-wind-v1';
       const cards = new THREE.InstancedMesh(cardGeo, cardMat, leafCardEntries.length);
-      cards.castShadow = true;
-      cards.receiveShadow = true;
+      // Ağaç gövde/taç kubbeleri zaten gölge düşürür; 2658 alpha-testli yaprak kartına
+      // gölge çizdirmek iGPU'da erken-Z'yi kırıp ciddi FPS düşürür.
+      cards.castShadow = false;
+      cards.receiveShadow = false;
       dummy.rotation.order = 'YXZ';
       leafCardEntries.forEach((e, i) => {
         dummy.position.set(e.x, e.y, e.z);
@@ -1506,7 +1460,7 @@ export class World {
       }
     }
     const grass = new THREE.InstancedMesh(grassGeo, grassMat, tufts.length);
-    grass.receiveShadow = true;
+    grass.receiveShadow = false;
     tufts.forEach((gr, i) => {
       dummy.position.set(gr.x, gr.y - 0.02, gr.z);
       dummy.rotation.set(0, gr.rot, 0);
@@ -1527,7 +1481,7 @@ export class World {
     // seyrek dağılmış tutamları yakın planda doldurur; kamera hareket ettikçe
     // hücreler dünyaya sabit kalır (titreme/pop olmaz).
     const nearGrass = new THREE.InstancedMesh(grassGeo, grassMat, NEAR_GRASS_MAX);
-    nearGrass.receiveShadow = true;
+    nearGrass.receiveShadow = false;
     nearGrass.frustumCulled = false;
     nearGrass.count = 0;
     nearGrass.userData.fullCount = NEAR_GRASS_MAX;
@@ -1541,9 +1495,9 @@ export class World {
     const mesh = this.nearGrass;
     if (!mesh) return;
     const low = this.quality === 'low';
-    const radius = low ? 23 : 34;
+    const radius = low ? 18 : 26;
     const r2 = radius * radius;
-    const density = low ? 0.45 : 0.82;
+    const density = low ? 0.35 : 0.62;
     const inv = 1 / NEAR_GRASS_CELL;
     const minIx = Math.floor((cx - radius) * inv);
     const maxIx = Math.floor((cx + radius) * inv);
@@ -1586,11 +1540,10 @@ export class World {
 
   boxGeo(w, h, d, texture = null) {
     const tile = texture && this.texSets[texture] ? this.texSets[texture].tile : 1;
-    const bevel = Math.min(0.045, Math.max(0.016, Math.min(w, h, d) * 0.05));
-    const key = `box:${w}:${h}:${d}:${tile}:${bevel.toFixed(4)}`;
+    const key = `box:${w}:${h}:${d}:${tile}`;
     let geo = this.geoCache.get(key);
     if (!geo) {
-      geo = createBevelBoxGeo(w, h, d, tile, bevel);
+      geo = createBevelBoxGeo(w, h, d, tile);
       this.geoCache.set(key, geo);
     }
     return geo;
@@ -2126,20 +2079,30 @@ export class World {
       inner.position.y = 0.08;
       group.add(inner);
 
-      // Üs çevresinde 8 adet taktik sınır işaret direği
+      // Üs çevresinde 8 adet taktik sınır işaret direği — bölge başına 2 birleştirilmiş mesh (112 -> 14 draw call)
+      const postParts = [];
+      const beaconParts = [];
+      const beaconBaseGeo = new THREE.BoxGeometry(0.34, 0.34, 0.34);
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * Math.PI * 2;
         const px = Math.cos(a) * zone.captureRadius;
         const pz = Math.sin(a) * zone.captureRadius;
         const py = heightAt(zone.x + px, zone.z + pz) - zone.y;
-        const post = new THREE.Mesh(postGeo, postMat);
-        post.position.set(px, py + 0.9, pz);
-        post.castShadow = true;
-        group.add(post);
-        const beacon = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.34, 0.34), padRingMat);
-        beacon.position.set(px, py + 1.9, pz);
-        group.add(beacon);
+        const pg = postGeo.clone();
+        pg.translate(px, py + 0.9, pz);
+        postParts.push(pg);
+        const bg = beaconBaseGeo.clone();
+        bg.translate(px, py + 1.9, pz);
+        beaconParts.push(bg);
       }
+      beaconBaseGeo.dispose();
+      const postsMesh = new THREE.Mesh(mergeNonIndexedGeometries(postParts), postMat);
+      postsMesh.castShadow = true;
+      group.add(postsMesh);
+      const beaconsMesh = new THREE.Mesh(mergeNonIndexedGeometries(beaconParts), padRingMat);
+      group.add(beaconsMesh);
+      for (const g of postParts) g.dispose();
+      for (const g of beaconParts) g.dispose();
 
       // Yüksek Askeri Bayrak Direği (10.5m) — temiz boyalı galvaniz çelik (pas dokusu uzamasın)
       const pole = new THREE.Mesh(
@@ -2253,7 +2216,7 @@ export class World {
     this.quality = level;
     const csmOn = this.isCsmQuality(level);
     const shadowsOn = level !== 'lowest';
-    const lowLights = level === 'low' || level === 'lowest';
+    const ultra = level === 'ultra';
     if (this.csm) {
       this.setCascadedShadowsEnabled(csmOn);
     } else if (this.sun) {
@@ -2282,7 +2245,7 @@ export class World {
     }
     for (const l of this.pointLights) {
       l.intensity = l.userData.baseIntensity || 3;
-      l.visible = !lowLights;
+      l.visible = ultra;
     }
     for (const v of this.zoneVisuals.values()) {
       v.beam.visible = level !== 'lowest';
@@ -2290,9 +2253,9 @@ export class World {
     }
     if (this.leafCards) {
       this.leafCards.visible = level !== 'lowest';
-      this.leafCards.castShadow = shadowsOn;
+      this.leafCards.castShadow = false;
       this.leafCards.count = level === 'low'
-        ? Math.ceil(this.leafCards.userData.fullCount * 0.6)
+        ? Math.ceil(this.leafCards.userData.fullCount * 0.55)
         : this.leafCards.userData.fullCount;
     }
     if (this.skyMat) {
@@ -2326,8 +2289,11 @@ export class World {
         }
       }
     }
-    // Bayraklar dalgalansın ve üs içindeyken 3B tabela/ışık sütunu HUD'u bozmasın.
-    const maxFlagDistSq = this.quality === 'low' ? 110 * 110 : 210 * 210;
+    // Bayraklar dalgalansın (20 Hz CPU/GPU güncellemesi) ve üs içindeyken 3B tabela/ışık sütunu HUD'u bozmasın.
+    this.flagTimer = (this.flagTimer || 0) + dt;
+    const animateFlags = this.flagTimer >= 0.05;
+    if (animateFlags) this.flagTimer = 0;
+    const maxFlagDistSq = this.quality === 'low' ? 110 * 110 : 185 * 185;
     for (const v of this.zoneVisuals.values()) {
       const dx = v.group.position.x - camera.position.x;
       const dz = v.group.position.z - camera.position.z;
@@ -2344,7 +2310,7 @@ export class World {
         v.beamMat.opacity = beamOp;
         v.beam.visible = beamOp > 0.002;
       }
-      if (this.quality === 'lowest' || distSq > maxFlagDistSq) continue;
+      if (!animateFlags || this.quality === 'lowest' || distSq > maxFlagDistSq) continue;
       const pos = v.flagGeo.attributes.position;
       const phase = v.phase || 0;
       for (let i = 0; i < pos.count; i++) {
@@ -2361,7 +2327,7 @@ export class World {
     // gölgeler gökyüzündeki güneş lekesiyle aynı taraftan düşer.
     if (this.sun) {
       if (focusPos) {
-        this.setShadowExtent(95);
+        this.setShadowExtent(85);
         this.sun.position.copy(focusPos).add(SUN_OFFSET);
         this.sun.target.position.copy(focusPos);
       } else {

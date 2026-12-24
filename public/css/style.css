@@ -2179,8 +2179,8 @@ body.q-lowest .server-card {
 
 @media (max-width: 960px) {
   .minimap-wrap { transform: scale(0.84); transform-origin: bottom right; }
-  .bottom-left { width: 220px; }
-  .bottom-right { left: 250px; min-width: 195px; }
+  .bottom-left { width: 192px; }
+  .bottom-right { left: 224px; min-width: 185px; }
 }
 
 @media (max-width: 860px) {

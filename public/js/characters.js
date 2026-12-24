@@ -304,6 +304,10 @@ function buildRig(team, weaponId) {
   gun.position.set(0.32, 1.24, 0.42);
   body.add(gun);
 
+  // Statik kardeş mesh'leri materyal başına birleştir (karakter başına ~52 -> ~16 draw call).
+  mergeDirectMeshes(body);
+  mergeDirectMeshes(gun);
+
   return {
     body,
     head,
@@ -321,8 +325,54 @@ function buildRig(team, weaponId) {
   };
 }
 
+function mergeDirectMeshes(parent) {
+  const buckets = new Map();
+  const toRemove = [];
+  for (const child of parent.children) {
+    if (!child.isMesh || child.children.length > 0) continue;
+    const mat = child.material;
+    let list = buckets.get(mat);
+    if (!list) {
+      list = [];
+      buckets.set(mat, list);
+    }
+    child.updateMatrix();
+    const g = child.geometry.index ? child.geometry.toNonIndexed() : child.geometry.clone();
+    g.applyMatrix4(child.matrix);
+    list.push(g);
+    toRemove.push(child);
+  }
+  for (const c of toRemove) parent.remove(c);
+  for (const [mat, parts] of buckets) {
+    let total = 0;
+    for (const p of parts) total += p.attributes.position.count;
+    const pos = new Float32Array(total * 3);
+    const nor = new Float32Array(total * 3);
+    let off = 0;
+    for (const p of parts) {
+      const c = p.attributes.position.count;
+      pos.set(p.attributes.position.array, off * 3);
+      if (p.attributes.normal) nor.set(p.attributes.normal.array, off * 3);
+      off += c;
+      p.dispose();
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    geo.computeBoundingSphere();
+    geo.userData._merged = true;
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    parent.add(mesh);
+  }
+}
+
 function disposeRoot(root) {
   root.traverse((obj) => {
+    if (obj.isMesh && obj.geometry && obj.geometry.userData && obj.geometry.userData._merged) {
+      obj.geometry.dispose();
+    }
     if (obj.isSprite) {
       if (obj.material && obj.material.map) obj.material.map.dispose();
       if (obj.material && obj.material.dispose) obj.material.dispose();
@@ -418,7 +468,9 @@ export class Character {
   setWeapon(id) {
     if (id === this.weaponId) return;
     this.body.remove(this.gun);
+    disposeRoot(this.gun);
     this.gun = gunModel(id);
+    mergeDirectMeshes(this.gun);
     this.gun.position.set(0.32, 1.24, 0.42);
     this.body.add(this.gun);
     this.weaponId = id;
@@ -698,7 +750,7 @@ export class CharacterManager {
     if (ch) ch.triggerAttack();
   }
 
-  update(players, localId, dt, localThirdPersonState = null) {
+  update(players, localId, dt, localThirdPersonState = null, camPos = null) {
     const seen = new Set();
     for (const p of players) {
       if (p.id === localId) continue;
@@ -707,6 +759,20 @@ export class CharacterManager {
       if (!ch) {
         ch = new Character(this.scene, p);
         this.characters.set(p.id, ch);
+      }
+      if (camPos) {
+        const dx = p.x - camPos.x;
+        const dz = p.z - camPos.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > 380 * 380) {
+          ch.root.visible = false;
+          continue;
+        }
+        const wantShadow = d2 < 90 * 90;
+        if (ch._shadowOn !== wantShadow) {
+          ch._shadowOn = wantShadow;
+          ch.root.traverse((o) => { if (o.isMesh) o.castShadow = wantShadow; });
+        }
       }
       ch.root.visible = true;
       ch.update(p, dt);

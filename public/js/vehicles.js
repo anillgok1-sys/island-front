@@ -40,6 +40,54 @@ function box(w, h, d, x, y, z, mat, parent) {
   return m;
 }
 
+// Araç grubundaki statik alt mesh'leri materyal başına tek BufferGeometry'de birleştirir
+// (24-33 draw call -> 5-7 draw call; dönen tekerlekler hariç tutulur).
+function mergeStaticVehicleMeshes(group, skipSet) {
+  group.updateMatrixWorld(true);
+  const buckets = new Map();
+  const toRemove = [];
+  for (const child of group.children) {
+    if (!child.isMesh || skipSet.has(child)) continue;
+    const mat = child.material;
+    let list = buckets.get(mat);
+    if (!list) {
+      list = [];
+      buckets.set(mat, list);
+    }
+    child.updateMatrix();
+    const g = child.geometry.index ? child.geometry.toNonIndexed() : child.geometry.clone();
+    g.applyMatrix4(child.matrix);
+    list.push(g);
+    toRemove.push(child);
+  }
+  for (const c of toRemove) group.remove(c);
+  const mergedMeshes = [];
+  for (const [mat, parts] of buckets) {
+    let total = 0;
+    for (const p of parts) total += p.attributes.position.count;
+    const pos = new Float32Array(total * 3);
+    const nor = new Float32Array(total * 3);
+    let off = 0;
+    for (const p of parts) {
+      const c = p.attributes.position.count;
+      pos.set(p.attributes.position.array, off * 3);
+      if (p.attributes.normal) nor.set(p.attributes.normal.array, off * 3);
+      off += c;
+      p.dispose();
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    mergedMeshes.push(mesh);
+  }
+  return mergedMeshes;
+}
+
 function scooterModel(v) {
   const g = new THREE.Group();
   const bodyColor = new THREE.Color().setHSL((v.id.charCodeAt(1) * 0.13) % 1, 0.38, 0.36);
@@ -200,21 +248,19 @@ export class VehicleSystem {
   create(v) {
     const built = v.type === 'boat' ? boatModel() : scooterModel(v);
     const group = built.group;
+    const skipMerge = new Set(built.wheels);
+    const mergedMeshes = mergeStaticVehicleMeshes(group, skipMerge);
+    const shadowMeshes = [...mergedMeshes, ...built.wheels];
     group.position.set(v.x, v.y, v.z);
     group.rotation.order = 'YXZ';
     group.rotation.y = v.ry;
-    group.traverse((o) => {
-      if (o.isMesh) {
-        o.castShadow = true;
-        o.receiveShadow = true;
-      }
-    });
     this.scene.add(group);
     const model = {
       id: v.id,
       type: v.type,
       group,
       wheels: built.wheels,
+      shadowMeshes,
       bodyMat: built.bodyMat || null,
       speed: v.speed || 0,
       target: { x: v.x, y: v.y, z: v.z, ry: v.ry, rx: 0, rz: 0 },
@@ -222,6 +268,7 @@ export class VehicleSystem {
       passenger: v.passenger,
       passenger2: v.passenger2 || null,
       seatY: v.y,
+      shadowOn: true,
       // Simülasyon durumları
       vy: 0,
       lean: 0,
@@ -230,9 +277,9 @@ export class VehicleSystem {
     };
     model.seatAnchor = (seat = 0) => seatAnchorLocal(model.type, seat);
     // Yalnızca opak metal araç parçaları SSR maskesine girer (lastik, koltuk, ahşap ve şeffaf cam değil).
-    group.traverse((o) => {
-      if (o.isMesh && o.material === MAT.metal) markReflective(o);
-    });
+    for (const o of mergedMeshes) {
+      if (o.material === MAT.metal) markReflective(o);
+    }
     this.models.set(v.id, model);
     return model;
   }
@@ -259,6 +306,9 @@ export class VehicleSystem {
     for (const [id, m] of this.models) {
       if (!seen.has(id)) {
         this.scene.remove(m.group);
+        for (const o of m.shadowMeshes || []) {
+          if (o.geometry && o.geometry !== WHEEL_GEO && o.geometry !== UNIT_BOX) o.geometry.dispose();
+        }
         if (m.bodyMat && m.bodyMat.dispose) m.bodyMat.dispose();
         this.models.delete(id);
         if (this.controlledId === id) this.controlledId = null;
@@ -528,8 +578,14 @@ export class VehicleSystem {
   update(dt, input, player, camera, localVehicleId) {
     this.time += dt;
     const controlled = this.controlledId ? this.models.get(this.controlledId) : null;
+    const camPos = camera ? camera.position : null;
     for (const m of this.models.values()) {
       if (m === controlled && player && player.seat === 0) {
+        m.group.visible = true;
+        if (!m.shadowOn) {
+          m.shadowOn = true;
+          for (const o of m.shadowMeshes) o.castShadow = true;
+        }
         this.simulate(m, dt, input, player);
         continue;
       }
@@ -541,6 +597,18 @@ export class VehicleSystem {
       m.group.rotation.y = lerpAngle(m.group.rotation.y, t.ry, 1 - Math.exp(-12 * dt));
       m.group.rotation.x += (t.rx - m.group.rotation.x) * (1 - Math.exp(-8 * dt));
       m.group.rotation.z += (t.rz - m.group.rotation.z) * (1 - Math.exp(-8 * dt));
+      if (camPos && m.id !== localVehicleId) {
+        const dx = m.group.position.x - camPos.x;
+        const dz = m.group.position.z - camPos.z;
+        const d2 = dx * dx + dz * dz;
+        // 320m dışındaki araçları gizle; 90m dışındakilerin gölgesini kapat (gölge kamerası zaten 85m).
+        m.group.visible = d2 < 320 * 320;
+        const wantShadow = d2 < 90 * 90;
+        if (m.shadowOn !== wantShadow) {
+          m.shadowOn = wantShadow;
+          for (const o of m.shadowMeshes) o.castShadow = wantShadow;
+        }
+      }
     }
 
     if (controlled) {

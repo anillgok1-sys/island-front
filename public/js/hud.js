@@ -871,7 +871,7 @@ export class HUD {
     this.el.scope.classList.toggle('hidden', !state.scoped);
 
     // Minimap ve Taktik Harita
-    const minimapInterval = this.settings.quality === 'lowest' ? 140 : this.settings.quality === 'low' ? 105 : 75;
+    const minimapInterval = this.settings.quality === 'lowest' ? 180 : this.settings.quality === 'low' ? 140 : 110;
     if (now - this.lastMinimapDraw > minimapInterval) {
       this.lastMinimapDraw = now;
       this.drawMinimap(state);
@@ -933,7 +933,9 @@ export class HUD {
       this.fpsTime = 0;
       if (this.debugVisible && state.localPos) {
         const p = state.localPos;
-        this.el.debug.textContent = `FPS ${this.fps} | PING ${this.cb.getPing?.() ?? 0}ms | KALİTE ${this.settings.quality.toUpperCase()}\nX ${p.x.toFixed(0)} Y ${p.y.toFixed(0)} Z ${p.z.toFixed(0)} (${gridSectorFor(p.x, p.z)})\nOYUNCU ${this.snapshot?.players.length ?? 0} | BÖLGE ${this.zones.filter((z) => z.owner).length}/7`;
+        const ri = state.renderInfo;
+        const gpu = ri ? `\nDC ${ri.calls} | TRI ${(ri.triangles / 1000).toFixed(0)}k` : '';
+        this.el.debug.textContent = `FPS ${this.fps} | PING ${this.cb.getPing?.() ?? 0}ms | ${this.settings.quality.toUpperCase()}\nX ${p.x.toFixed(0)} Y ${p.y.toFixed(0)} Z ${p.z.toFixed(0)} (${gridSectorFor(p.x, p.z)})\nOYUNCU ${this.snapshot?.players.length ?? 0} | BÖLGE ${this.zones.filter((z) => z.owner).length}/7${gpu}`;
       }
     }
   }
@@ -1134,6 +1136,15 @@ export class HUD {
       g.lineTo(cx, cy + dy * k);
       g.stroke();
     }
+    // 8x8 sektör kara maskesini tek seferde önceden hesapla (her minimap karesinde 64x fbm çağrısını önler).
+    this.landGrid = [];
+    for (let gz = 0; gz < 8; gz++) {
+      for (let gx = 0; gx < 8; gx++) {
+        const wx = ((gx + 0.5) / 8 - 0.5) * WORLD.size;
+        const wz = ((gz + 0.5) / 8 - 0.5) * WORLD.size;
+        this.landGrid.push(terrainHeightAt(wx, wz) >= -1.2);
+      }
+    }
     return c;
   }
 
@@ -1161,9 +1172,9 @@ export class HUD {
     const cols = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
     for (let gz = 0; gz < cells; gz++) {
       for (let gx = 0; gx < cells; gx++) {
+        if (this.landGrid && !this.landGrid[gz * cells + gx]) continue;
         const wx = ((gx + 0.5) / cells - 0.5) * WORLD.size;
         const wz = ((gz + 0.5) / cells - 0.5) * WORLD.size;
-        if (terrainHeightAt(wx, wz) < -1.2) continue;
         let redW = 0;
         let blueW = 0;
         for (const z of this.zones) {

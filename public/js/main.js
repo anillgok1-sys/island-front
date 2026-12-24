@@ -68,10 +68,12 @@ export class Game {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.0));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.0));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.04;
@@ -235,7 +237,7 @@ export class Game {
     const loadingText = document.querySelector('#loading .load-text');
     const texLib = await loadTextureLibrary(
       this.renderer,
-      Math.min(16, this.renderer.capabilities.getMaxAnisotropy() || 8),
+      Math.min(4, this.renderer.capabilities.getMaxAnisotropy() || 4),
       (done, total) => {
         if (loadingText) loadingText.textContent = `DOKULAR HAZIRLANIYOR ${done}/${total}`;
       },
@@ -243,14 +245,17 @@ export class Game {
     if (loadingText) loadingText.textContent = 'ADA YÜKLENİYOR';
     this.world = new World(this.scene, this.renderer, texLib);
     this.world.setQuality(this.quality);
-    await this.initRenderingPipeline();
+    if (this.quality === 'ultra') await this.initRenderingPipeline();
     this.hud.setPlayEnabled(true);
     this.animate();
   }
 
-  // Normal kalitede: CSM güneş gölgeleri, ekran-uzayı yansıma (SSR), ortam
+  // Ultra kalitede: CSM güneş gölgeleri, ekran-uzayı yansıma (SSR), ortam
   // gölgeleme (GTAO) ve ACES çıkış tonu EffectComposer zinciriyle uygulanır.
+  // Normal/Düşük/En Düşük kalitede doğrudan tek geçişli MSAA çizim kullanılır (3-4x daha hızlı).
   async initRenderingPipeline() {
+    if (this.composer || this._pipelineLoading) return;
+    this._pipelineLoading = true;
     try {
       await this.world.setupCascadedShadows(this.camera);
     } catch (err) {
@@ -338,6 +343,8 @@ export class Game {
     } catch (err) {
       console.warn('[render] Post-processing zinciri kurulamadı, doğrudan çizime dönülüyor:', err);
       this.composer = null;
+    } finally {
+      this._pipelineLoading = false;
     }
   }
 
@@ -350,12 +357,11 @@ export class Game {
   }
 
   renderScene(dt) {
-    // Gölge haritaları her karede değil ~30 Hz'de (2 karede bir) yenilenir;
-    // GTAO'nun normal geçişi aynı haritaları yeniden kullanır. En düşük kalitede
-    // gölge haritası hiç güncellenmez.
-    this.shadowFrame = (this.shadowFrame + 1) % 2;
+    // Gölge haritaları kaliteye göre 2–4 karede bir yenilenir; en düşük kalitede kapalıdır.
+    const shadowStep = this.quality === 'ultra' ? 2 : this.quality === 'low' ? 4 : 3;
+    this.shadowFrame = (this.shadowFrame + 1) % shadowStep;
     this.renderer.shadowMap.needsUpdate = this.quality !== 'lowest' && this.shadowFrame === 0;
-    if (this.composer && this.quality === 'normal') {
+    if (this.composer && this.quality === 'ultra') {
       this.composer.render(dt);
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -384,7 +390,7 @@ export class Game {
     document.body.classList.toggle('q-lowest', level === 'lowest');
 
     const dpr = window.devicePixelRatio || 1;
-    const ratio = level === 'lowest' ? 0.75 : level === 'low' ? 1.0 : Math.min(dpr, 2.0);
+    const ratio = level === 'lowest' ? 0.72 : level === 'low' ? 0.85 : level === 'ultra' ? Math.min(dpr, 1.5) : Math.min(dpr, 1.0);
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
 
@@ -399,11 +405,14 @@ export class Game {
       });
     }
 
-    this.camera.far = level === 'lowest' ? 1800 : level === 'low' ? 2800 : 4200;
+    this.camera.far = level === 'lowest' ? 1500 : level === 'low' ? 2200 : level === 'ultra' ? 4200 : 3200;
     this.camera.updateProjectionMatrix();
-    this.weapons.maxParticles = level === 'lowest' ? 35 : level === 'low' ? 120 : 350;
+    this.weapons.maxParticles = level === 'lowest' ? 35 : level === 'low' ? 100 : 240;
     this.weapons.viewLight.intensity = level === 'lowest' ? 0 : 2.4;
     if (this.world) this.world.setQuality(level);
+    if (level === 'ultra' && this.world && !this.composer) {
+      this.initRenderingPipeline();
+    }
     if (this.renderer.shadowMap.enabled) this.renderer.shadowMap.needsUpdate = true;
     if (this.composer) {
       this.composer.setPixelRatio(ratio);
@@ -1827,6 +1836,7 @@ export class Game {
     s.spread = this.computeSpread();
     s.drivingVehicle = this.inVehicle ? this.vehicles.get(this.inVehicle) : null;
     s.vehiclePrompt = this.vehiclePrompt;
+    s.renderInfo = this.renderer.info.render;
     return s;
   }
 
@@ -1986,7 +1996,7 @@ export class Game {
         attackPulse: this.attackPulse,
       } : null;
       this.attackPulse = 0;
-      this.characters.update(this.snapshot.players, this.localId, dt, local3PState);
+      this.characters.update(this.snapshot.players, this.localId, dt, local3PState, this.camera.position);
     }
 
     if (this.characters.localRider) {
