@@ -159,6 +159,10 @@ export class Game {
     this.respawnSentAt = 0;
     this.clockOffset = 0;
     this.reconnecting = false;
+    this._vehCamId = null;
+    this._vehCamY = 0;
+    this._csmCharCount = -1;
+    this._csmVehCount = -1;
 
     this.inVehicle = null;
     this.seat = null;
@@ -1024,7 +1028,7 @@ export class Game {
     this.vehicles.snapTo(v);
     if (this.inVehicle === v.id) {
       this.localPos.set(v.x, v.y, v.z);
-      if (this.seat === 0) this.yaw = v.ry + Math.PI;
+      if (this.seat === 0 && v.type !== 'scooter') this.yaw = v.ry + Math.PI;
     }
   }
 
@@ -1255,12 +1259,18 @@ export class Game {
 
   // --- Girdi --------------------------------------------------------------
 
+  isBoatDriver() {
+    if (!this.inVehicle || this.seat !== 0) return false;
+    const m = this.vehicles.get(this.inVehicle);
+    return !m || m.type !== 'scooter';
+  }
+
   handleLook(mouse) {
     if (!this.input.locked && !this.input.fallbackLook) return;
-    if (this.inVehicle && this.seat === 0 && !this.thirdPerson) return;
+    if (this.isBoatDriver() && !this.thirdPerson) return;
     const aimingNow = this.input.right && this.alive;
     const fovScale = clamp(this.camera.fov / BASE_FOV, 0.25, 1.2);
-    const sens = this.mouseSens * (this.scoped ? 0.38 : aimingNow ? 0.8 : 1) * fovScale;
+    const sens = this.mouseSens * (this.scoped ? 0.85 : aimingNow ? 0.8 : 1) * fovScale;
     this.yaw -= mouse.dx * sens;
     this.pitch -= mouse.dy * sens;
     this.pitch = clamp(this.pitch, -1.42, 1.42);
@@ -1333,11 +1343,18 @@ export class Game {
 
     if (this.input.pressed('KeyE') || this.input.pressed('KeyF')) this.toggleVehicle();
     if (this.input.pressed('KeyR')) {
-      if (this.inVehicle && this.seat === 0) {
+      if (this.isBoatDriver()) {
         this.net.send({ t: 'vehReset' });
         this.hud.showToast('Araç düzeltiliyor.');
       } else {
-        this.requestReload();
+        const w = weaponFor(this.weaponId);
+        const canReload = !w.melee && this.you && this.you.ammo < w.magSize && this.you.reserve > 0;
+        if (this.inVehicle && this.seat === 0 && !canReload) {
+          this.net.send({ t: 'vehReset' });
+          this.hud.showToast('Araç düzeltiliyor.');
+        } else {
+          this.requestReload();
+        }
       }
     }
   }
@@ -1520,7 +1537,7 @@ export class Game {
     if (!this.inVehicle) return;
     if (this.seat === 0) {
       this.localPos.set(state.x, state.y, state.z);
-      if (!this.thirdPerson) this.yaw = state.yaw + Math.PI;
+      if (this.isBoatDriver() && !this.thirdPerson) this.yaw = state.yaw + Math.PI;
       const model = this.vehicles.get(this.inVehicle);
       this.moving = !!model && Math.abs(model.speed) > 0.5;
       this.sprinting = false;
@@ -1543,7 +1560,7 @@ export class Game {
   updateWeaponState(dt, mouse) {
     if (!this.you) return;
     const weapon = weaponFor(this.weaponId);
-    const canAim = this.alive && !weapon.melee && !(this.inVehicle && this.seat === 0);
+    const canAim = this.alive && !weapon.melee && !this.isBoatDriver();
     const wantAim = this.input.right && canAim;
     const wantScope = wantAim && weapon.scope && !this.you.reloading;
     const prevAim = this.aiming;
@@ -1556,7 +1573,7 @@ export class Game {
     this.scoped = wantScope;
     this.weapons.setAiming(wantAim, wantScope);
     const showFirstPersonGun = this.alive
-      && !(this.inVehicle && this.seat === 0)
+      && !this.isBoatDriver()
       && (!this.thirdPerson || this.scoped);
     this.weapons.root.visible = showFirstPersonGun;
 
@@ -1566,7 +1583,8 @@ export class Game {
         ? (weapon.scope ? weapon.adsFov : weapon.adsFov + 6)
         : BASE_FOV;
     if (Math.abs(targetFov - this.camera.fov) > 0.01) {
-      this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-13 * dt));
+      const fovRate = (this.scoped || weapon.scope) ? 22 : 13;
+      this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-fovRate * dt));
       this.camera.updateProjectionMatrix();
     }
 
@@ -1581,7 +1599,7 @@ export class Game {
 
   handleCombat(dt) {
     if (!this.you || !this.alive || this.matchOver) return;
-    if (this.inVehicle && this.seat === 0) return;
+    if (this.isBoatDriver()) return;
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     if (this.swimming) {
       if (this.input.leftJust || (this.input.left && performance.now() - this.swimHintAt > 2500)) {
@@ -1608,11 +1626,18 @@ export class Game {
 
   tryShoot(weapon) {
     this.camera.getWorldDirection(_shootDir);
-    const eyeHeight = this.crouching ? 1.12 : PLAYER.eyeHeight;
-    _shootOrigin.set(this.localPos.x, this.localPos.y + eyeHeight, this.localPos.z);
-    // 3. şahıs omuz üstü kamerada paralaksı gider: kameradan nişangah noktasına ışın atıp
-    // atış vektörünü göz konumundan o hedef noktasına yakınsa.
-    if (this.thirdPerson && !this.scoped && !this.inVehicle) {
+    const vehModel = this.inVehicle ? this.vehicles.get(this.inVehicle) : null;
+    const onScooter = !!(vehModel && vehModel.type === 'scooter');
+    if (this.inVehicle) {
+      const eye = this.vehicles.passengerEye(this.inVehicle, this.seat);
+      if (eye) _shootOrigin.copy(eye);
+      else _shootOrigin.set(this.localPos.x, this.localPos.y + 1.62, this.localPos.z);
+    } else {
+      const eyeHeight = this.crouching ? 1.12 : PLAYER.eyeHeight;
+      _shootOrigin.set(this.localPos.x, this.localPos.y + eyeHeight, this.localPos.z);
+    }
+    // 3. şahıs omuz üstü kamerada paralaksı gider (yaya ve scooter sürüşünde geçerli).
+    if (this.thirdPerson && !this.scoped && (!this.inVehicle || onScooter)) {
       const aimHit = this.traceLocalShot(
         this.camera.position,
         _shootDir,
@@ -1664,12 +1689,17 @@ export class Game {
     const myTeam = this.localTeam();
     for (const p of players) {
       if (p.id === this.localId || !p.alive || p.team === myTeam) continue;
-      const crouch = p.crouch ? 0.72 : 1;
-      const parts = [
-        { y: p.y + 1.62 * crouch, r: 0.26 + extraR },
-        { y: p.y + 1.08 * crouch, r: 0.38 + extraR },
-        { y: p.y + 0.52 * crouch, r: 0.34 + extraR },
-      ];
+      const parts = p.crouch
+        ? [
+          { y: p.y + 1.26, r: 0.26 + extraR },
+          { y: p.y + 0.84, r: 0.38 + extraR },
+          { y: p.y + 0.38, r: 0.34 + extraR },
+        ]
+        : [
+          { y: p.y + 1.62, r: 0.26 + extraR },
+          { y: p.y + 1.08, r: 0.38 + extraR },
+          { y: p.y + 0.52, r: 0.34 + extraR },
+        ];
       for (const part of parts) {
         const t = raySphere(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, p.x, part.y, p.z, part.r, bestT);
         if (t !== null && t < bestT) {
@@ -1716,22 +1746,36 @@ export class Game {
     if (this.inVehicle) {
       const model = this.vehicles.get(this.inVehicle);
       if (model) {
-        if (this.seat === 0 && this.thirdPerson) {
+        const onScooter = model.type === 'scooter';
+        if (this.seat === 0 && this.thirdPerson && !(onScooter && this.scoped)) {
+          this._vehCamId = null;
           if (!this.characters.localRider) this.setupLocalRider();
-          this.vehicles.chaseCamera(this.camera, dt);
+          this.vehicles.chaseCamera(
+            this.camera,
+            dt,
+            onScooter ? this.yaw + this.recoilYaw : null,
+            onScooter ? clamp(this.pitch + this.recoilPitch, -1.42, 1.42) : null,
+          );
         } else {
           if (this.seat === 0 && this.characters.localRider) this.characters.hideLocalRider();
           const eye = this.vehicles.passengerEye(this.inVehicle, this.seat);
           if (eye) _camTarget.copy(eye);
-          else _camTarget.set(this.localPos.x, this.localPos.y + 1.55, this.localPos.z);
-          if (this.camera.position.distanceTo(_camTarget) > 18) this.camera.position.copy(_camTarget);
-          else this.camera.position.lerp(_camTarget, 1 - Math.exp(-22 * dt));
+          else _camTarget.set(this.localPos.x, this.localPos.y + 1.62, this.localPos.z);
+          if (this._vehCamId !== this.inVehicle || this.camera.position.distanceTo(_camTarget) > 12) {
+            this._vehCamId = this.inVehicle;
+            this._vehCamY = _camTarget.y;
+          } else {
+            this._vehCamY += (_camTarget.y - this._vehCamY) * (1 - Math.exp(-14 * dt));
+            if (Math.abs(_camTarget.y - this._vehCamY) > 2.5) this._vehCamY = _camTarget.y;
+          }
+          this.camera.position.set(_camTarget.x, this._vehCamY, _camTarget.z);
           this.camera.rotation.order = 'YXZ';
-          this.camera.rotation.set(this.pitch + this.recoilPitch, this.yaw + this.recoilYaw, 0);
+          this.camera.rotation.set(clamp(this.pitch + this.recoilPitch, -1.42, 1.42), this.yaw + this.recoilYaw, 0);
         }
         return;
       }
     }
+    this._vehCamId = null;
 
     const eyeHeight = this.crouching ? 1.12 : PLAYER.eyeHeight;
     const totalPitch = clamp(this.pitch + this.recoilPitch, -1.42, 1.42);
@@ -1876,10 +1920,10 @@ export class Game {
     if (near.type === 'boat') {
       const occ = (near.driver ? 1 : 0) + (near.passenger ? 1 : 0) + (near.passenger2 ? 1 : 0);
       this.vehiclePrompt = occ === 0
-        ? 'HÜCUM BOTUNU KULLAN (0/3 · TEK VEYA 3 KİŞİ) [E/F]'
-        : `HÜCUM BOTUNA BİN (${occ}/3 · NİŞANCI KOLTUĞU) [E/F]`;
+        ? 'HÜCUM BOTUNU KULLAN (0/3 · TEK VEYA 3 KİŞİ)'
+        : `HÜCUM BOTUNA BİN (${occ}/3 · NİŞANCI KOLTUĞU)`;
     } else {
-      this.vehiclePrompt = 'TAKTİK SCOOTER\'A BİN [E/F]';
+      this.vehiclePrompt = 'TAKTİK SCOOTER\'A BİN';
     }
   }
 
@@ -1980,9 +2024,12 @@ export class Game {
         if (!this.inVehicle) this.updateOnFoot(FIXED_DT);
         this.handleCombat(FIXED_DT);
       }
-      this.updateVehicles(FIXED_DT, canControl);
     }
     if (simSteps > 0 || !canControl || this.inVehicle) this.simJump = false;
+
+    // Araç simülasyonu ve uzak araç enterpolasyonu her çizim karesinde kare dt'si
+    // ile çalışır; FIXED_DT sıfır/tek adım salınımındaki 0.02/0.53m titremeyi keser.
+    this.updateVehicles(dt, canControl);
 
     this.updateVehiclePrompt(dt);
     this.updateWeaponState(dt, mouse);
@@ -2018,7 +2065,7 @@ export class Game {
     }
 
     if (this.characters.localRider) {
-      if (!this.inVehicle || this.seat !== 0 || !this.alive || !this.thirdPerson) {
+      if (!this.inVehicle || this.seat !== 0 || !this.alive || !this.thirdPerson || (this.scoped && !this.isBoatDriver())) {
         this.characters.hideLocalRider();
       } else {
         const model = this.vehicles.get(this.inVehicle);
@@ -2026,6 +2073,15 @@ export class Game {
           const maxLean = model.type === 'boat' ? 0.13 : 0.34;
           this.characters.updateLocalRiderRide(dt, model.speed, clamp(-model.lean / maxLean, -1, 1) * 0.35);
         }
+      }
+    }
+    if (this.world?.csmEnabled) {
+      const charCount = this.characters.characters ? this.characters.characters.size : 0;
+      const vehCount = this.vehicles.models.size;
+      if (charCount !== this._csmCharCount || vehCount !== this._csmVehCount) {
+        this._csmCharCount = charCount;
+        this._csmVehCount = vehCount;
+        this.world.applyCascadedMaterials(this.scene);
       }
     }
     this.world.update(dt, this.camera, this.localPos);

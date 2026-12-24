@@ -64,8 +64,8 @@ const SF_MATS = {
 
 const GUN_3P_MAT = {
   metal: new THREE.MeshStandardMaterial({ color: 0x282e33, roughness: 0.42, metalness: 0.62, flatShading: true }),
-  steel: new THREE.MeshStandardMaterial({ color: 0x737d84, roughness: 0.32, metalness: 0.78, flatShading: true }),
-  blade: new THREE.MeshStandardMaterial({ color: 0xdce4e8, roughness: 0.2, metalness: 0.88, emissive: 0x222a30, emissiveIntensity: 0.35, flatShading: true }),
+  steel: new THREE.MeshStandardMaterial({ color: 0x7e8a92, roughness: 0.3, metalness: 0.8, flatShading: true }),
+  blade: new THREE.MeshStandardMaterial({ color: 0xe6eff5, roughness: 0.16, metalness: 0.88, emissive: 0x36444e, emissiveIntensity: 0.48, flatShading: true }),
   tan: new THREE.MeshStandardMaterial({ color: 0x9b8461, roughness: 0.72, metalness: 0.15, flatShading: true }),
   wood: new THREE.MeshStandardMaterial({ color: 0x614328, roughness: 0.8, flatShading: true }),
   laser: new THREE.MeshStandardMaterial({ color: 0xff3b30, emissive: 0xff2a1f, emissiveIntensity: 1.4 }),
@@ -76,25 +76,65 @@ const TEAM_MAT_CACHE = new Map();
 function rigMaterials(team) {
   const key = team === 'blue' ? 'blue' : 'red';
   if (TEAM_MAT_CACHE.has(key)) return TEAM_MAT_CACHE.get(key);
-  const accentHex = key === 'blue' ? 0x2578e8 : 0xd93832;
-  const accentDarkHex = key === 'blue' ? 0x164a96 : 0x8f1f1b;
-  const teamAccent = new THREE.MeshStandardMaterial({
-    color: accentHex,
+  const isBlue = key === 'blue';
+  // Uzaktan 200m+ mesafede zeminden/ağaçlardan anında ayrışan yüksek kontrastlı takım üniformaları.
+  const mainHex = isBlue ? 0x2e7ae6 : 0xd63832;
+  const darkHex = isBlue ? 0x1c4e9c : 0x9c211d;
+  const accentHex = isBlue ? 0x4596ff : 0xeb4740;
+  const helmetHex = isBlue ? 0x2260bd : 0xb02620;
+  const emissiveHex = isBlue ? 0x08182e : 0x2a0808;
+  const trimHex = isBlue ? 0xddeaff : 0xf7e0df;
+
+  const uniformMain = new THREE.MeshStandardMaterial({
+    color: mainHex,
     roughness: 0.68,
-    metalness: 0.1,
-    emissive: accentDarkHex,
-    emissiveIntensity: 0.22,
+    metalness: 0.08,
+    emissive: emissiveHex,
+    emissiveIntensity: 0.48,
     flatShading: true,
   });
-  const teamDark = new THREE.MeshStandardMaterial({
-    color: accentDarkHex,
-    roughness: 0.78,
+  const uniformDark = new THREE.MeshStandardMaterial({
+    color: darkHex,
+    roughness: 0.72,
+    metalness: 0.08,
+    emissive: emissiveHex,
+    emissiveIntensity: 0.36,
+    flatShading: true,
+  });
+  const helmetMat = new THREE.MeshStandardMaterial({
+    color: helmetHex,
+    roughness: 0.56,
+    metalness: 0.14,
+    emissive: emissiveHex,
+    emissiveIntensity: 0.42,
+    flatShading: true,
+  });
+  const teamAccent = new THREE.MeshStandardMaterial({
+    color: accentHex,
+    roughness: 0.6,
+    metalness: 0.1,
+    emissive: emissiveHex,
+    emissiveIntensity: 0.52,
+    flatShading: true,
+  });
+  const trimLight = new THREE.MeshStandardMaterial({
+    color: trimHex,
+    roughness: 0.58,
+    metalness: 0.08,
+    emissive: trimHex,
+    emissiveIntensity: 0.16,
     flatShading: true,
   });
   const mats = {
     ...SF_MATS,
+    camoOlive: uniformMain,
+    camoDark: uniformDark,
+    coyoteVest: uniformDark,
+    coyotePouch: SF_MATS.gearBlack,
+    helmetMat,
     teamAccent,
-    teamDark,
+    teamDark: uniformDark,
+    trimLight,
   };
   TEAM_MAT_CACHE.set(key, mats);
   return mats;
@@ -123,11 +163,11 @@ function gunModel(weaponId) {
   };
 
   if (weaponId === 'knife') {
-    // Uzun Taktik Komando Bıçağı (M9 Bayonet / Bowie)
-    addBox(0.045, 0.055, 0.2, 0, -0.02, 0.02, SF_MATS.gearBlack); // kabza
-    addBox(0.08, 0.14, 0.025, 0, 0.0, 0.12, GUN_3P_MAT.steel); // siperlik (crossguard)
-    addBox(0.032, 0.085, 0.46, 0, 0.01, 0.36, GUN_3P_MAT.blade); // parlak çelik namlu
-    addBox(0.02, 0.045, 0.14, 0, 0.025, 0.62, GUN_3P_MAT.blade, 0.25); // sivri uç
+    // Uzun Taktik Komando Bıçağı (3. şahısta uzaktan da okunaklı geniş çelik namlu)
+    addBox(0.05, 0.06, 0.22, 0, -0.02, 0.02, SF_MATS.gearBlack); // kabza
+    addBox(0.095, 0.16, 0.03, 0, 0.0, 0.13, GUN_3P_MAT.steel); // siperlik (crossguard)
+    addBox(0.044, 0.11, 0.52, 0, 0.015, 0.4, GUN_3P_MAT.blade); // geniş parlak çelik namlu
+    addBox(0.03, 0.062, 0.17, 0, 0.032, 0.69, GUN_3P_MAT.blade, 0.24); // sivri uç
   } else if (weaponId === 'pistol') {
     // SOCOM Taktik Tabanca + Susturucu + Lazer
     addBox(0.085, 0.11, 0.38, 0, 0.04, 0.14, GUN_3P_MAT.tan); // üst sürgü
@@ -177,29 +217,45 @@ function gunModel(weaponId) {
 function nameplate(name, team, bot) {
   const c = document.createElement('canvas');
   c.width = 384;
-  c.height = 96;
+  c.height = 112;
   const g = c.getContext('2d');
-  g.clearRect(0, 0, 384, 96);
-  g.fillStyle = 'rgba(6,10,13,0.76)';
-  g.fillRect(24, 20, 336, 48);
+  g.clearRect(0, 0, 384, 112);
+  g.fillStyle = 'rgba(6,10,13,0.78)';
+  g.fillRect(24, 14, 336, 48);
+  g.strokeStyle = team === 'blue' ? 'rgba(69,150,255,0.72)' : 'rgba(235,71,64,0.78)';
+  g.lineWidth = 3;
+  g.strokeRect(24, 14, 336, 48);
   g.fillStyle = TEAMS[team].css;
-  g.fillRect(24, 20, 6, 48);
-  g.fillStyle = '#eef3f5';
+  g.fillRect(24, 14, 8, 48);
+  g.fillStyle = '#f2f6f8';
   g.font = 'bold 27px Segoe UI, sans-serif';
   g.textAlign = 'center';
   g.textBaseline = 'middle';
-  g.fillText(name, 198, 45);
+  g.fillText(name, 198, 39);
   if (bot) {
-    g.fillStyle = 'rgba(240,178,74,0.88)';
+    g.fillStyle = 'rgba(240,178,74,0.92)';
     g.font = 'bold 15px Segoe UI, sans-serif';
-    g.fillText('SF', 46, 45);
+    g.fillText('SF', 48, 39);
   }
+  // Kask üstü yüksek kontrastlı takım işareti (depthTest:true — duvar arkası görünmez).
+  g.fillStyle = team === 'blue' ? '#3f96ff' : '#f0423b';
+  g.strokeStyle = 'rgba(0,0,0,0.85)';
+  g.lineWidth = 4;
+  g.beginPath();
+  g.moveTo(192, 102);
+  g.lineTo(174, 72);
+  g.lineTo(210, 72);
+  g.closePath();
+  g.stroke();
+  g.fill();
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: true });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(2.9, 0.72, 1);
-  sprite.position.y = 2.48;
+  sprite.scale.set(3.0, 0.88, 1);
+  sprite.position.y = 2.62;
+  sprite.renderOrder = 5;
   return sprite;
 }
 
@@ -220,9 +276,9 @@ function buildRig(team, weaponId) {
   add(body, GEO.cummerbund, mat.coyoteVest, 0, 1.12, 0);
   add(body, GEO.plateFront, mat.coyoteVest, 0, 1.22, 0.17);
   add(body, GEO.plateBack, mat.coyoteVest, 0, 1.22, -0.17);
-  // Göğüs ve sırt takım kimlik armaları (Red vs Blue)
-  add(body, GEO.teamPanelF, mat.teamAccent, 0, 1.34, 0.215);
-  add(body, GEO.teamPanelB, mat.teamAccent, 0, 1.32, -0.215);
+  // Göğüs ve sırt yüksek kontrastlı takım kimlik armaları (Red vs Blue)
+  add(body, GEO.teamPanelF, mat.trimLight, 0, 1.34, 0.215);
+  add(body, GEO.teamPanelB, mat.trimLight, 0, 1.32, -0.215);
 
   add(body, GEO.hips, mat.camoDark, 0, 0.79, 0);
   add(body, GEO.belt, mat.gearBlack, 0, 0.93, 0);
@@ -234,16 +290,16 @@ function buildRig(team, weaponId) {
   add(body, GEO.radioBox, mat.gearBlack, -0.22, 1.36, -0.22);
   add(body, GEO.antenna, mat.gearBlack, -0.24, 1.74, -0.22);
 
-  // Taktik Omuz Zırhı / Pauldron (Takım Rengi)
-  add(body, GEO.shoulderPad, mat.teamAccent, -0.39, 1.45, 0);
-  add(body, GEO.shoulderPad, mat.teamAccent, 0.39, 1.45, 0);
+  // Taktik Omuz Zırhı / Pauldron (Açık şeritli yüksek kontrastlı siluet)
+  add(body, GEO.shoulderPad, mat.trimLight, -0.39, 1.45, 0);
+  add(body, GEO.shoulderPad, mat.trimLight, 0.39, 1.45, 0);
 
-  // Kafa: Kar Maskesi (Balaclava) + Taktik Gözlük + FAST Kask + 4 Tüplü Gece Görüş (GPNVG-18)
+  // Kafa: Kar Maskesi (Balaclava) + Taktik Gözlük + Takım Rengi FAST Kask + GPNVG-18
   const head = add(body, GEO.balaclava, mat.balaclava, 0, 1.68, 0);
   add(body, GEO.gogglesFrame, mat.gearBlack, 0, 1.69, 0.16);
   add(body, GEO.gogglesLens, mat.goggleLens, 0, 1.69, 0.215);
   add(body, GEO.helmet, mat.helmetMat, 0, 1.71, 0);
-  add(body, GEO.helmetRim, mat.teamAccent, 0, 1.73, -0.01);
+  add(body, GEO.helmetRim, mat.trimLight, 0, 1.73, -0.01);
   add(body, GEO.helmetPatch, mat.teamAccent, -0.24, 1.75, 0);
   add(body, GEO.helmetPatch, mat.teamAccent, 0.24, 1.75, 0);
 
@@ -423,12 +479,14 @@ export class Character {
 
     const hpBg = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x0a0e10, transparent: true, opacity: 0.75, depthWrite: false }));
     hpBg.scale.set(1.15, 0.1, 1);
-    hpBg.position.y = 2.18;
+    hpBg.position.y = 2.16;
+    hpBg.renderOrder = 5;
     this.root.add(hpBg);
     this.hpBg = hpBg;
     this.hpFill = new THREE.Sprite(new THREE.SpriteMaterial({ color: TEAMS[player.team].color, transparent: true, depthWrite: false }));
     this.hpFill.scale.set(1.08, 0.06, 1);
-    this.hpFill.position.y = 2.18;
+    this.hpFill.position.y = 2.16;
+    this.hpFill.renderOrder = 5;
     this.root.add(this.hpFill);
 
     const protectColor = player.team === 'blue' ? 0x78b7ff : 0xff8f88;
@@ -445,6 +503,7 @@ export class Character {
     this.protectRing.rotation.x = -Math.PI / 2;
     this.protectRing.position.y = 0.04;
     this.protectRing.visible = false;
+    this.protectRing.renderOrder = 3;
     this.root.add(this.protectRing);
 
     this.isLocal = !!player.isLocal;
@@ -581,15 +640,15 @@ export class Character {
     if (!this.seated && !this.swimming) {
       const bobGun = moving ? Math.sin(this.phase * 2) * 0.025 : 0;
       if (isKnife) {
-        // Taktik komando bıçağı tutuşu ve savurma animasyonu (sağ omuz dışından net görünür)
-        this.armR.rotation.x = -1.12 + pitch * 0.35 - slash * 0.65;
-        this.armR.rotation.y = -0.22 - slash * 0.55;
-        this.elbowR.rotation.x = -0.65 + slash * 0.45;
+        // Taktik komando bıçağı tutuşu: 3. şahısta gövdenin sağ-önünde açıkça görünen parlak çelik namlu
+        this.armR.rotation.x = -1.24 + pitch * 0.35 - slash * 0.65;
+        this.armR.rotation.y = -0.32 - slash * 0.55;
+        this.elbowR.rotation.x = -0.5 + slash * 0.45;
         this.armL.rotation.x = -0.75 + s * swing * 0.25;
         this.armL.rotation.y = 0.28;
         this.elbowL.rotation.x = -0.65;
-        this.gun.position.set(0.46 - slash * 0.18, 1.22 + bobGun - slash * 0.05, 0.48 + slash * 0.22);
-        this.gun.rotation.set(-pitch * 0.55 + slash * 0.7, -0.08 - slash * 0.6, slash * 0.5);
+        this.gun.position.set(0.56 - slash * 0.2, 1.28 + bobGun - slash * 0.05, 0.58 + slash * 0.24);
+        this.gun.rotation.set(-0.28 - pitch * 0.5 + slash * 0.75, 0.35 - slash * 0.65, -0.22 + slash * 0.55);
       } else if (this.aiming) {
         // Nişan alma (ADS): silah sağ omuz hizasında ileri uzanır
         this.armR.rotation.x = -1.45 + pitch * 0.45;
@@ -615,12 +674,12 @@ export class Character {
     }
 
     if (this.crouch && !this.seated && !this.swimming) {
-      this.legL.rotation.x = -0.7;
-      this.legR.rotation.x = -0.55;
-      this.kneeL.rotation.x = 1.15;
-      this.kneeR.rotation.x = 1.0;
-      baseY -= 0.24;
-      this.body.rotation.x = 0.12;
+      this.legL.rotation.x = -1.05;
+      this.legR.rotation.x = -0.95;
+      this.kneeL.rotation.x = 1.65;
+      this.kneeR.rotation.x = 1.6;
+      baseY -= 0.36;
+      this.body.rotation.x = 0.14;
     }
 
     if (this.seated) {

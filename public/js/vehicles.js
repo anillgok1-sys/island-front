@@ -1,7 +1,9 @@
 // Scooter ve tekne modelleri, sürüş fiziği ve kamera takibi.
 import * as THREE from '/vendor/three.module.js';
 import { VEHICLES, WORLD, clamp } from '/shared/config.js';
-import { heightAt, terrainHeightAt, resolveObstacleCollisions } from '/shared/map.js';
+import {
+  heightAt, terrainHeightAt, resolveObstacleCollisions, resolveDockCollision, terrainRay, rayObstacle,
+} from '/shared/map.js';
 import { markReflective } from './ssr-lite.js';
 
 const MAT = {
@@ -90,7 +92,8 @@ function mergeStaticVehicleMeshes(group, skipSet) {
 
 function scooterModel(v) {
   const g = new THREE.Group();
-  const bodyColor = new THREE.Color().setHSL((v.id.charCodeAt(1) * 0.13) % 1, 0.38, 0.36);
+  const idNum = parseInt(v.id.slice(1), 10) || 1;
+  const bodyColor = new THREE.Color().setHSL((idNum * 0.13) % 1, 0.38, 0.36);
   const bodyMat = new THREE.MeshStandardMaterial({ color: bodyColor, roughness: 0.52, metalness: 0.22, flatShading: true });
   // Ana şasi ve taban
   box(0.58, 0.14, 1.58, 0, 0.36, 0, bodyMat, g);
@@ -243,6 +246,9 @@ export class VehicleSystem {
     this.controlledId = null;
     this.sendAcc = 0;
     this.time = 0;
+    this.clipDistSmooth = 4.5;
+    this.smoothPivotY = null;
+    this.camVehicleId = null;
   }
 
   create(v) {
@@ -276,6 +282,9 @@ export class VehicleSystem {
       lean: 0,
       throttle: 0,
       steerSmooth: 0,
+      colCooldown: 0,
+      smoothRx: 0,
+      smoothRz: 0,
     };
     model.seatAnchor = (seat = 0) => seatAnchorLocal(model.type, seat);
     // Yalnızca opak metal araç parçaları SSR maskesine girer (lastik, koltuk, ahşap ve şeffaf cam değil).
@@ -355,6 +364,9 @@ export class VehicleSystem {
     m.lean = 0;
     m.throttle = 0;
     m.steerSmooth = 0;
+    m.colCooldown = 0;
+    m.smoothRx = v.rx || 0;
+    m.smoothRz = v.rz || 0;
   }
 
   // Aracın lokal uzayında oturma noktası döndürür (karakter kökü).
@@ -367,13 +379,16 @@ export class VehicleSystem {
 
   setControlled(id) {
     this.controlledId = id;
+    this.camVehicleId = null;
+    this.smoothPivotY = null;
     const m = this.models.get(id);
-    if (m) m.speed = 0;
     if (id) this.audio.startEngine(m ? m.type : 'scooter');
   }
 
   clearControlled() {
     this.controlledId = null;
+    this.camVehicleId = null;
+    this.smoothPivotY = null;
     this.audio.stopEngine();
   }
 
@@ -400,6 +415,7 @@ export class VehicleSystem {
     const cfg = VEHICLES[m.type];
     const pos = m.group.position;
     const isBoat = m.type === 'boat';
+    m.colCooldown = Math.max(0, (m.colCooldown || 0) - dt);
     const rawThrottle = ((input.down('KeyW') || input.down('ArrowUp')) ? 1 : 0)
       - ((input.down('KeyS') || input.down('ArrowDown')) ? 1 : 0);
     const steer = ((input.down('KeyA') || input.down('ArrowLeft')) ? 1 : 0)
@@ -467,14 +483,15 @@ export class VehicleSystem {
     let nx = pos.x + Math.sin(yaw) * speed * dt;
     let nz = pos.z + Math.cos(yaw) * speed * dt;
 
-    const vehRadius = m.type === 'scooter' ? 0.92 : 1.45;
-    const col = resolveObstacleCollisions(nx, nz, vehRadius);
+    const vehRadius = isBoat ? cfg.radius * 0.7 : 0.92;
+    let col = resolveObstacleCollisions(nx, nz, vehRadius);
+    if (isBoat) {
+      const dockCol = resolveDockCollision(col.x, col.z, vehRadius);
+      if (dockCol.hit) col = { x: dockCol.x, z: dockCol.z, hit: true };
+    }
     if (col.hit) {
       // İtme vektörü temas normalini verir. Hızın yüzeye içeri giren bileşeni
       // (into) 1'e yakınsa dik çarpma, 0'a yakınsa teğetsel sıyırma vardır.
-      // Eskiden her temas fren/bekleme sayılıyordu; yanından geçilen nesneler
-      // aracı neredeyse durduruyordu. Artık sadece dik çarpmalar sekiyor,
-      // sıyırmalar temas açısıyla orantılı hafif bir sürtünmeyle geçiliyor.
       let pnx = col.x - nx;
       let pnz = col.z - nz;
       const pushLen = Math.hypot(pnx, pnz);
@@ -487,15 +504,37 @@ export class VehicleSystem {
       }
       nx = col.x;
       nz = col.z;
-      if (into > 0.8) {
-        if (Math.abs(speed) > 4) {
-          speed *= -0.18;
-          this.audio.noiseBurst(0.12, 0.12, 'lowpass', 600, 0.8);
+      if (into > 0.72) {
+        if (Math.abs(speed) > 5 && m.colCooldown <= 0) {
+          // Sert dik çarpmada tekil yumuşak durdurma/sekme: W basılıyken salınım yapmaz.
+          speed = -Math.sign(speed) * Math.min(Math.abs(speed) * 0.08, 1.2);
+          m.colCooldown = 0.28;
+          this.audio.noiseBurst(0.11, 0.1, 'lowpass', 580, 0.7);
+        } else if (m.colCooldown > 0) {
+          speed = 0;
         } else {
-          speed *= 0.4;
+          speed *= 0.2;
+          if (Math.abs(speed) < 0.4) speed = 0;
         }
       } else {
-        speed *= Math.exp(-into * 2.5 * dt);
+        speed *= Math.exp(-into * 2.2 * dt);
+      }
+      m.vy *= 0.5;
+    }
+
+    if (!isBoat && heightAt(nx, nz) < 0.2) {
+      // Sığ suya girmeyi engelle (sunucu heightAt >= 0.2 kısıtıyla uyumlu), kıyı boyunca kaydır.
+      if (heightAt(nx, pos.z) >= 0.2) {
+        nz = pos.z;
+        speed *= Math.exp(-3.0 * dt);
+      } else if (heightAt(pos.x, nz) >= 0.2) {
+        nx = pos.x;
+        speed *= Math.exp(-3.0 * dt);
+      } else {
+        nx = pos.x;
+        nz = pos.z;
+        speed *= Math.exp(-5.0 * dt);
+        if (Math.abs(speed) < 0.6) speed = 0;
       }
     }
 
@@ -546,6 +585,7 @@ export class VehicleSystem {
       pos.y = m.target.y;
       m.vy = 0;
     }
+    if (!isBoat) m.vy = clamp(m.vy, -8, 8);
 
     // Viraj yatması: dönüş yönüne, hız oranıyla sınırlı roll.
     const speedRatio = clamp(absSpeed / cfg.maxSpeed, 0, 1);
@@ -555,9 +595,18 @@ export class VehicleSystem {
     const leanLimit = isBoat ? 0.4 : 0.55;
     m.target.rz = clamp(m.target.rz + m.lean, -leanLimit, leanLimit);
 
+    // Şasi eğim/yatma geçişlerini yumuşat (tümsek ve çarpma titremesini keser).
+    const tiltK = 1 - Math.exp(-(isBoat ? 6 : 9) * dt);
+    m.smoothRx = (m.smoothRx ?? m.target.rx) + (m.target.rx - (m.smoothRx ?? m.target.rx)) * tiltK;
+    m.smoothRz = (m.smoothRz ?? m.target.rz) + (m.target.rz - (m.smoothRz ?? m.target.rz)) * tiltK;
+    if (col.hit && !isBoat) {
+      m.smoothRx *= 0.92;
+      m.smoothRz *= 0.92;
+    }
+
     m.group.rotation.y = yaw;
-    m.group.rotation.x = m.target.rx;
-    m.group.rotation.z = m.target.rz;
+    m.group.rotation.x = m.smoothRx;
+    m.group.rotation.z = m.smoothRz;
 
     // Tekerlek dönüşü
     for (const w of m.wheels) {
@@ -573,7 +622,7 @@ export class VehicleSystem {
 
     this.sendAcc += dt;
     if (this.sendAcc >= 0.05) {
-      this.sendAcc = 0;
+      this.sendAcc = Math.min(this.sendAcc - 0.05, 0.05);
       this.net.send({
         t: 'veh',
         id: m.id,
@@ -581,8 +630,8 @@ export class VehicleSystem {
         y: pos.y,
         z: pos.z,
         ry: yaw,
-        rx: m.target.rx,
-        rz: m.target.rz,
+        rx: m.smoothRx,
+        rz: m.smoothRz,
         speed,
       });
     }
@@ -630,25 +679,82 @@ export class VehicleSystem {
     if (!localVehicleId && this.controlledId) this.clearControlled();
   }
 
-  chaseCamera(camera, dt) {
+  _clipCamera(pivotX, pivotY, pivotZ, desiredX, desiredY, desiredZ, dt) {
+    const rayDX = desiredX - pivotX;
+    const rayDY = desiredY - pivotY;
+    const rayDZ = desiredZ - pivotZ;
+    const rayLen = Math.hypot(rayDX, rayDY, rayDZ) || 1;
+    const nx = rayDX / rayLen;
+    const ny = rayDY / rayLen;
+    const nz = rayDZ / rayLen;
+    let clipDist = rayLen;
+    const tHit = terrainRay(pivotX, pivotY, pivotZ, nx, ny, nz, rayLen);
+    if (tHit !== null && tHit < clipDist) clipDist = Math.max(0.7, tHit - 0.35);
+    const oHit = rayObstacle(pivotX, pivotY, pivotZ, nx, ny, nz, clipDist);
+    if (oHit !== null && oHit < clipDist) clipDist = Math.max(0.7, oHit - 0.35);
+    if (clipDist < this.clipDistSmooth) {
+      this.clipDistSmooth += (clipDist - this.clipDistSmooth) * (1 - Math.exp(-28 * dt));
+    } else {
+      this.clipDistSmooth += (clipDist - this.clipDistSmooth) * (1 - Math.exp(-6 * dt));
+    }
+    this.clipDistSmooth = Math.min(this.clipDistSmooth, clipDist + 0.001);
+    const d = Math.max(0.7, this.clipDistSmooth);
+    const fx = pivotX + nx * d;
+    const fz = pivotZ + nz * d;
+    const fy = Math.max(pivotY + ny * d, heightAt(fx, fz) + 0.65, WORLD.waterLevel + 0.65);
+    return _desiredVec.set(fx, fy, fz);
+  }
+
+  chaseCamera(camera, dt, lookYaw = null, lookPitch = null) {
     const m = this.controlledId ? this.models.get(this.controlledId) : null;
     if (!m) return false;
     const pos = m.group.position;
+    if (this.camVehicleId !== m.id || this.smoothPivotY === null || Math.abs(pos.y - this.smoothPivotY) > 4) {
+      this.camVehicleId = m.id;
+      this.smoothPivotY = pos.y;
+      this.clipDistSmooth = m.type === 'boat' ? 11.5 : (lookYaw !== null ? 4.5 : 6.5);
+    } else {
+      this.smoothPivotY += (pos.y - this.smoothPivotY) * (1 - Math.exp(-12 * dt));
+    }
+
+    if (lookYaw !== null && lookPitch !== null && m.type === 'scooter') {
+      const pivotX = pos.x;
+      const pivotY = this.smoothPivotY + 1.55;
+      const pivotZ = pos.z;
+      const sinY = Math.sin(lookYaw);
+      const cosY = Math.cos(lookYaw);
+      const cosP = Math.cos(lookPitch);
+      const sinP = Math.sin(lookPitch);
+      const dist = 4.5;
+      const rightOff = 0.72;
+      const backX = sinY * cosP;
+      const backY = -sinP;
+      const backZ = cosY * cosP;
+      const rightX = cosY;
+      const rightZ = -sinY;
+      const desiredX = pivotX + backX * dist + rightX * rightOff;
+      const desiredY = pivotY + backY * dist + 0.35;
+      const desiredZ = pivotZ + backZ * dist + rightZ * rightOff;
+      const clipped = this._clipCamera(pivotX, pivotY, pivotZ, desiredX, desiredY, desiredZ, dt);
+      camera.position.copy(clipped);
+      camera.rotation.order = 'YXZ';
+      camera.rotation.set(lookPitch, lookYaw, 0);
+      return true;
+    }
+
     const yaw = m.group.rotation.y;
     const dist = m.type === 'boat' ? 11 : 6.5;
     const height = m.type === 'boat' ? 4.8 : 3.1;
-    _desiredVec.set(
-      pos.x - Math.sin(yaw) * dist,
-      pos.y + height,
-      pos.z - Math.cos(yaw) * dist,
-    );
-    const ground = heightAt(_desiredVec.x, _desiredVec.z);
-    _desiredVec.y = Math.max(_desiredVec.y, ground + 1.4, WORLD.waterLevel + 1.2);
-    if (camera.position.distanceTo(_desiredVec) > 30) camera.position.copy(_desiredVec);
-    else camera.position.lerp(_desiredVec, 1 - Math.exp(-7 * dt));
+    const pivotY = this.smoothPivotY + (m.type === 'boat' ? 1.7 : 1.2);
+    const desiredX = pos.x - Math.sin(yaw) * dist;
+    const desiredY = this.smoothPivotY + height;
+    const desiredZ = pos.z - Math.cos(yaw) * dist;
+    const clipped = this._clipCamera(pos.x, pivotY, pos.z, desiredX, desiredY, desiredZ, dt);
+    if (camera.position.distanceTo(clipped) > 30) camera.position.copy(clipped);
+    else camera.position.lerp(clipped, 1 - Math.exp(-10 * dt));
     _lookVec.set(
       pos.x + Math.sin(yaw) * 3.5,
-      pos.y + (m.type === 'boat' ? 1.7 : 1.2),
+      pivotY,
       pos.z + Math.cos(yaw) * 3.5,
     );
     camera.lookAt(_lookVec);
@@ -660,7 +766,9 @@ export class VehicleSystem {
     if (!m) return null;
     const pos = m.group.position;
     const yaw = m.group.rotation.y;
-    const offset = seat === 0 ? 0.35 : seat === 1 ? 1.55 : -1.25;
+    const offset = m.type === 'scooter'
+      ? -0.24
+      : (seat === 0 ? 0.35 : seat === 1 ? 1.55 : -1.25);
     return _eyeVec.set(
       pos.x + Math.sin(yaw) * offset,
       pos.y + 1.62,

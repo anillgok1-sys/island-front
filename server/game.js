@@ -4,7 +4,7 @@ import {
 } from '../shared/config.js';
 import {
   ZONES, heightAt, terrainHeightAt, slopeAt, spawnAround, randomIslandSpawn, isBlocked,
-  resolveObstacleCollisions, raySphere, terrainRay, rayObstacle, lineOfSight, seatPosition, createVehicleSpawns,
+  resolveObstacleCollisions, resolveDockCollision, raySphere, terrainRay, rayObstacle, lineOfSight, seatPosition, createVehicleSpawns,
 } from '../shared/map.js';
 import {
   WEAPONS, weaponFor, isPrimaryWeapon, damageAtRange, createLoadout, KNIFE_SPEED_MULT,
@@ -892,6 +892,19 @@ export class Game {
   }
 
   eyePos(p) {
+    if (p.inVehicle) {
+      const v = this.vehicle(p.inVehicle);
+      if (v) {
+        const offset = v.type === 'scooter'
+          ? -0.24
+          : (p.seat === 0 ? 0.35 : p.seat === 1 ? 1.55 : -1.25);
+        return {
+          x: v.x + Math.sin(v.ry) * offset,
+          y: v.y + 1.62,
+          z: v.z + Math.cos(v.ry) * offset,
+        };
+      }
+    }
     const h = p.crouch ? 1.12 : PLAYER.eyeHeight;
     return { x: p.x, y: p.y + h, z: p.z };
   }
@@ -900,7 +913,10 @@ export class Game {
 
   onShoot(p, msg) {
     if (!p.alive || p.reloadingUntil) return;
-    if (p.inVehicle && p.seat === 0) return;
+    if (p.inVehicle && p.seat === 0) {
+      const v = this.vehicle(p.inVehicle);
+      if (!v || v.type !== 'scooter') return;
+    }
     const ground = heightAt(p.x, p.z);
     if (!p.inVehicle && ground < WORLD.waterLevel - 1 && p.y < WORLD.waterLevel + 0.5) return;
     const dir = normalize3(num(msg.dx, 0), num(msg.dy, 0), num(msg.dz, 1));
@@ -944,12 +960,17 @@ export class Game {
     for (const target of this.players.values()) {
       if (!target.alive || target.id === shooter.id || target.team === shooter.team) continue;
       if (Math.abs(target.x - origin.x) > range + 3 || Math.abs(target.z - origin.z) > range + 3) continue;
-      const crouch = target.crouch ? 0.72 : 1;
-      const parts = [
-        { y: target.y + 1.62 * crouch, r: 0.26 + extraR, name: 'head', mult: weapon.headMultiplier },
-        { y: target.y + 1.08 * crouch, r: 0.38 + extraR, name: 'torso', mult: 1 },
-        { y: target.y + 0.52 * crouch, r: 0.34 + extraR, name: 'legs', mult: weapon.limbMultiplier },
-      ];
+      const parts = target.crouch
+        ? [
+          { y: target.y + 1.26, r: 0.26 + extraR, name: 'head', mult: weapon.headMultiplier },
+          { y: target.y + 0.84, r: 0.38 + extraR, name: 'torso', mult: 1 },
+          { y: target.y + 0.38, r: 0.34 + extraR, name: 'legs', mult: weapon.limbMultiplier },
+        ]
+        : [
+          { y: target.y + 1.62, r: 0.26 + extraR, name: 'head', mult: weapon.headMultiplier },
+          { y: target.y + 1.08, r: 0.38 + extraR, name: 'torso', mult: 1 },
+          { y: target.y + 0.52, r: 0.34 + extraR, name: 'legs', mult: weapon.limbMultiplier },
+        ];
       for (const part of parts) {
         const t = raySphere(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, target.x, part.y, target.z, part.r, bestT);
         if (t !== null && t < bestT) {
@@ -1012,24 +1033,29 @@ export class Game {
     const baseSpread = (aimSettled ? weapon.spreadAim : weapon.spreadHip) + movingPenalty + (shooter.sprint ? 0.025 : 0);
     const endpoints = [];
     const hits = new Map();
-    let hitType = 'air';
+    let anyPlayerHit = false;
+    let anyWorldHit = false;
 
     for (let i = 0; i < weapon.pellets; i++) {
       const dir = spreadDirection(baseDir, baseSpread);
       const hit = this.traceShot(origin, dir, weapon.range, shooter);
       endpoints.push([r2(hit.point.x), r2(hit.point.y), r2(hit.point.z)]);
-      if (hit.type === 'world') hitType = 'world';
+      if (hit.type === 'world') anyWorldHit = true;
       if (hit.player) {
-        hitType = 'player';
+        anyPlayerHit = true;
         const falloff = damageAtRange(weapon, hit.t) / weapon.damage;
         const dmg = weapon.damage * falloff * (hit.part ? hit.part.mult : 1);
-        const entry = hits.get(hit.player.id) || { player: hit.player, amount: 0, head: false, dir };
+        const entry = hits.get(hit.player.id) || {
+          player: hit.player, amount: 0, headDmg: 0, bodyDmg: 0, dir,
+        };
         entry.amount += dmg;
-        if (hit.part && hit.part.name === 'head') entry.head = true;
+        if (hit.part && hit.part.name === 'head') entry.headDmg += dmg;
+        else entry.bodyDmg += dmg;
         entry.dir = dir;
         hits.set(hit.player.id, entry);
       }
     }
+    const hitType = anyPlayerHit ? 'player' : anyWorldHit ? 'world' : 'air';
 
     this.broadcast({
       t: 'shot',
@@ -1044,18 +1070,19 @@ export class Game {
     let botHitLanded = false;
     for (const hit of hits.values()) {
       const target = hit.player;
+      const isHead = hit.headDmg > 0 && hit.headDmg >= hit.bodyDmg;
       const wasProtected = !target.alive || Date.now() < target.spawnProtectUntil;
       const hpBefore = target.hp;
-      const killed = this.applyDamage(target, hit.amount, shooter, weapon, hit.head, hit.dir);
+      const killed = this.applyDamage(target, hit.amount, shooter, weapon, isHead, hit.dir);
       if (!wasProtected && (killed || target.hp < hpBefore)) botHitLanded = true;
       if (shooter.ws) {
         this.sendTo(shooter, {
           t: 'hitmark',
-          target: hit.player.id,
+          target: target.id,
           amount: Math.round(hit.amount),
-          head: hit.head,
+          head: isHead,
           kill: killed,
-          protected: Date.now() < hit.player.spawnProtectUntil,
+          protected: wasProtected,
         });
       }
     }
@@ -1220,14 +1247,22 @@ export class Game {
         const h = heightAt(col.x, col.z);
         if (h > 0.5 && !isBlocked(col.x, col.z, PLAYER.radius)) return { x: col.x, y: h + 0.1, z: col.z };
       }
-      const fallback = resolveObstacleCollisions(v.x + 1.2, v.z, PLAYER.radius);
-      const h = heightAt(fallback.x, fallback.z);
-      if (h > 0.5) return { x: fallback.x, y: h + 0.1, z: fallback.z };
+      for (const [ox, oz] of [[1.2, 0], [-1.2, 0], [0, 1.2], [0, -1.2], [1.8, 1.8], [-1.8, -1.8]]) {
+        const fallback = resolveObstacleCollisions(v.x + ox, v.z + oz, PLAYER.radius);
+        const h = heightAt(fallback.x, fallback.z);
+        if (h > 0.5 && !isBlocked(fallback.x, fallback.z, PLAYER.radius)) {
+          return { x: fallback.x, y: h + 0.1, z: fallback.z };
+        }
+      }
       return { x: v.x, y: heightAt(v.x, v.z) + 0.1, z: v.z };
     }
-    const land = this.findLandNear(v.x, v.z, 70);
+    const land = this.findLandNear(v.x, v.z, 12);
     if (land) return land;
-    return { x: v.x + 2.2, y: WORLD.waterLevel - 0.55, z: v.z };
+    return {
+      x: v.x + Math.cos(v.ry) * 2.4,
+      y: WORLD.waterLevel - 0.55,
+      z: v.z - Math.sin(v.ry) * 2.4,
+    };
   }
 
   releaseVehicleSeat(v, p) {
@@ -1344,8 +1379,8 @@ export class Game {
     if (Math.abs(x) > 780 || Math.abs(z) > 780) return;
     const maxSpeed = VEHICLES[v.type].boostSpeed || VEHICLES[v.type].maxSpeed;
     // Zamanla biriken mesafe bütçesi: paket sıklığından bağımsız olarak gerçek
-    // araç hızının biraz üstünde kalır; anlık ışınlanma/duvar geçişi engellenir.
-    v.moveBudget = Math.min(4.5, (v.moveBudget ?? 2.0) + maxSpeed * 1.3 * dt);
+    // araç hızının biraz üstünde kalır; yüksek tavan takılma/geri atmayı önler.
+    v.moveBudget = Math.min(9.0, (v.moveBudget ?? 2.0) + maxSpeed * 1.3 * dt);
     const d = Math.hypot(x - v.x, z - v.z);
     if (d > v.moveBudget) {
       this.sendTo(p, { t: 'vehCorrect', vehicle: this.vehicleSnapshot(v) });
@@ -1362,9 +1397,18 @@ export class Game {
       return;
     }
     const col = sweepMove(v.x, v.z, x, z, VEHICLES[v.type].radius * 0.7);
+    let cx = col.x;
+    let cz = col.z;
+    if (v.type === 'boat') {
+      const dockCol = resolveDockCollision(cx, cz, VEHICLES.boat.radius * 0.7);
+      if (dockCol.hit) {
+        cx = dockCol.x;
+        cz = dockCol.z;
+      }
+    }
     v.moveBudget -= d;
-    v.x = col.x;
-    v.z = col.z;
+    v.x = cx;
+    v.z = cz;
     v.ry = normalizeAngle(num(msg.ry, v.ry));
     v.rx = clamp(num(msg.rx, 0), -0.6, 0.6);
     v.rz = clamp(num(msg.rz, 0), -0.6, 0.6);

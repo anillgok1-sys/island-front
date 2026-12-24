@@ -106,10 +106,32 @@ export function terrainHeightAt(x, z) {
   return h;
 }
 
+export const HARBOR_DOCK = { minX: 25.5, maxX: 34.5, minZ: 516, maxZ: 616 };
+
+// Teknenin ahşap liman iskelesiyle çarpışmasını çözer; temas varsa dış yüzeye iter.
+export function resolveDockCollision(x, z, radius = 1.45) {
+  const minX = HARBOR_DOCK.minX - radius;
+  const maxX = HARBOR_DOCK.maxX + radius;
+  const minZ = HARBOR_DOCK.minZ - radius;
+  const maxZ = HARBOR_DOCK.maxZ + radius;
+  if (x <= minX || x >= maxX || z <= minZ || z >= maxZ) {
+    return { x, z, hit: false };
+  }
+  const dLeft = x - minX;
+  const dRight = maxX - x;
+  const dFront = z - minZ;
+  const dBack = maxZ - z;
+  const m = Math.min(dLeft, dRight, dFront, dBack);
+  if (m === dLeft) return { x: minX, z, hit: true };
+  if (m === dRight) return { x: maxX, z, hit: true };
+  if (m === dFront) return { x, z: minZ, hit: true };
+  return { x, z: maxZ, hit: true };
+}
+
 export function heightAt(x, z) {
   let h = terrainHeightAt(x, z);
   // Liman iskelesi: denize uzanan, yürünebilir ahşap platform (9m genişlik).
-  if (Math.abs(x - 30) <= 4.5 && z > 516 && z < 616) {
+  if (x >= HARBOR_DOCK.minX && x <= HARBOR_DOCK.maxX && z > HARBOR_DOCK.minZ && z < HARBOR_DOCK.maxZ) {
     const ramp = z < 546 ? 3.6 - ((z - 516) / 30) * 1.5 : 2.1;
     h = Math.max(h, ramp);
   }
@@ -705,7 +727,7 @@ export function createVehicleSpawns() {
 
   // Tekneler: Güney Limanı iskelesinin iki yanında hazır hücum botları + ada kıyıları.
   const harborBoats = [
-    { x: 18, z: 585, ry: 0 },
+    { x: 18, z: 598, ry: 0 },
     { x: 42, z: 585, ry: 0 },
   ];
   for (const hb of harborBoats) {

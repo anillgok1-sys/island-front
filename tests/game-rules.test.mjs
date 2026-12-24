@@ -524,6 +524,15 @@ test('Araçlar: kişisel scooter sahipliği, koltuk sınırı, tekne ateşi ve �
   standAt(p1, landScooter.x + 1, landScooter.z, landScooter.y);
   game.onEnter(p1, { vid: landScooter.id });
   assert.equal(p1.seat, 0);
+  // Scooter sürücüsü sürerken ateş edebilmeli (tekne sürücüsü edemez).
+  p1.weapon = 'pistol';
+  p1.ammo = 12;
+  p1.reloadingUntil = 0;
+  p1.lastShotAt = 0;
+  ws1.sent.length = 0;
+  game.onShoot(p1, { dx: 0, dy: 0, dz: 1 });
+  assert.equal(p1.ammo, 11, 'Scooter sürücüsü sürüş sırasında ateş edebilmeli');
+  assert.ok(ws1.messages('shot').some((m) => m.s === p1.id));
   p1.swim = true;
   game.onExit(p1);
   assert.equal(p1.swim, false, 'Karada araçtan inen oyuncu yüzmemeli');

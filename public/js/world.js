@@ -10,13 +10,13 @@ import { markReflective } from './ssr-lite.js';
 
 const SUN_DIR = new THREE.Vector3(0.55, 0.72, 0.42).normalize();
 const SUN_OFFSET = SUN_DIR.clone().multiplyScalar(260);
-const SUN_COLOR = 0xfff1da;
-// Güneşte solmuş Akdeniz askeri adası: tozlu mavi gök, sıcak ufuk, sakin pus.
-const SKY_ZENITH = new THREE.Color(0x2f5a88);
-const SKY_MID = new THREE.Color(0x84a7c4);
-const SKY_HORIZON = new THREE.Color(0xead9bd);
-const HAZE_COLOR = new THREE.Color(0xd9cfba);
-const FOG_COLOR = 0xd6cdb9;
+const SUN_COLOR = 0xfff7ea;
+// Temiz, güneşli, göz yormayan Akdeniz gündüz paleti: berrak mavi gök ve ferah ufuk pusu.
+const SKY_ZENITH = new THREE.Color(0x2867a8);
+const SKY_MID = new THREE.Color(0x6ea8dc);
+const SKY_HORIZON = new THREE.Color(0xcce2f2);
+const HAZE_COLOR = new THREE.Color(0xc8e0f0);
+const FOG_COLOR = 0xc8e0f0;
 
 // Yakın çim halısı için dünya-kafesli hücre karma değeri (0..1).
 function hashCell(ix, iz, salt) {
@@ -382,8 +382,8 @@ export class World {
     }
 
     this.materialCache = new Map();
-    // Sıcak, tozlu Akdeniz pusu: yakın plan net, uzak ufuk yumuşak.
-    this.scene.fog = new THREE.FogExp2(FOG_COLOR, 0.00042);
+    // Ferah, yumuşak mavi ufuk pusu: 150–350 m mesafede arazi ve askerler net görünür.
+    this.scene.fog = new THREE.FogExp2(FOG_COLOR, 0.00055);
     this.scene.background = new THREE.Color(FOG_COLOR);
 
     this.setupLights();
@@ -494,16 +494,13 @@ export class World {
   }
 
   setupLights() {
-    // Gökten gelen soğuk dolgu ile topraktan yansıyan sıcak dolgu ayrışsın;
-    // ortam haritası (IBL) yanında yumuşak, iki renkli bir taban ışık verir.
-    const hemi = new THREE.HemisphereLight(0xb8cde0, 0x6b5b45, 0.55);
+    // Temiz gündüz gök-çimen dolgusu: gölgeler çamur değil ferah ve okunaklı kalsın.
+    const hemi = new THREE.HemisphereLight(0xcbe2f7, 0x6f8054, 0.68);
     this.scene.add(hemi);
     this.hemi = hemi;
 
-    // Sıcak öğle sonrası güneşi. Gölge kamerası oyuncuyu takip ettiği için
-    // tüm adayı (1500 birim) kapsamak yerine 190 birimlik odaklı alan seçildi:
-    // 2048'lik harita bu alanda ~0.09 birim/teksel çözünürlük veriyor.
-    const sun = new THREE.DirectionalLight(SUN_COLOR, 2.35);
+    // Parlak, temiz öğle sonrası güneşi.
+    const sun = new THREE.DirectionalLight(SUN_COLOR, 2.25);
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
     sun.shadow.camera.left = -85;
@@ -541,7 +538,7 @@ export class World {
       mode: 'practical',
       shadowMapSize: 1536,
       lightDirection: SUN_DIR.clone().negate(),
-      lightIntensity: 2.35,
+      lightIntensity: 2.25,
       lightNear: 1,
       lightFar: 1400,
       lightMargin: 140,
@@ -748,16 +745,15 @@ export class World {
     const uv = geo.attributes.uv;
     const colors = new Float32Array(pos.count * 3);
     const color = new THREE.Color();
-    // Güneşte solmuş Akdeniz paleti: saman sarısı kuru çimen, zeytin yeşili,
-    // tozlu toprak ve sıcak gri kaya. Dünya-uzayı UV: 10 m'de bir doku karosu.
-    const sandDry = new THREE.Color(0xd8c59b);
-    const sandWet = new THREE.Color(0x9c8a68);
-    const grassDry = new THREE.Color(0xa79c5f);
-    const grassOlive = new THREE.Color(0x7c8350);
-    const grassShade = new THREE.Color(0x59643f);
-    const dirt = new THREE.Color(0x8d7657);
-    const rock = new THREE.Color(0x8f8a7e);
-    const rockDark = new THREE.Color(0x69655c);
+    // Güneşli, temiz Akdeniz renk paleti: parlak çayır yeşili, altın kum, açık kireçtaşı ve yumuşak patika.
+    const sandDry = new THREE.Color(0xe2cfa3);
+    const sandWet = new THREE.Color(0xb2a07a);
+    const grassDry = new THREE.Color(0x85ab59);
+    const grassOlive = new THREE.Color(0x6e994e);
+    const grassShade = new THREE.Color(0x567d41);
+    const dirt = new THREE.Color(0xb09876);
+    const rock = new THREE.Color(0x9e9c96);
+    const rockDark = new THREE.Color(0x7c7b76);
 
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
@@ -766,43 +762,43 @@ export class World {
       pos.setY(i, h);
       uv.setXY(i, x / 10, z / 10);
       const slope = slopeAt(x, z);
-      // İki ölçekli gürültü: büyük leke dağılımı ve küçük benek düzensizliği.
-      const n = fbm(x * 0.045 + 3, z * 0.045 - 7, 2);
-      const fine = fbm(x * 0.16 - 11, z * 0.16 + 5, 2);
-      const blotch = fbm(x * 0.028 + 41, z * 0.028 - 19, 3);
-      const zoneNear = ZONES.some((zone) => dist2d(x, z, zone.x, zone.z) < zone.radius * 1.25);
+      // İki ölçekli yumuşak ton geçişi: çamurlu beneklenme yerine temiz doğal yüzey.
+      const n = fbm(x * 0.04 + 3, z * 0.04 - 7, 2);
+      const fine = fbm(x * 0.12 - 11, z * 0.12 + 5, 2);
+      const blotch = fbm(x * 0.025 + 41, z * 0.025 - 19, 2);
+      const zoneNear = ZONES.some((zone) => dist2d(x, z, zone.x, zone.z) < zone.radius * 1.15);
 
       if (h < -0.5) {
-        // Su altındaki zemin: ıslak, koyu kum.
-        color.copy(sandWet).multiplyScalar(0.58 + n * 0.22);
+        // Su altındaki zemin: temiz sığ deniz kumu.
+        color.copy(sandWet).multiplyScalar(0.72 + n * 0.16);
       } else if (h < 1.4) {
-        // Islak kumdan kuru kuma yumuşak geçiş.
+        // Islak kumdan kuru altın kuma yumuşak geçiş.
         color.copy(sandWet).lerp(sandDry, smoothstep(-0.2, 1.4, h));
-        color.multiplyScalar(0.92 + fine * 0.12);
+        color.multiplyScalar(0.96 + fine * 0.06);
       } else if (h < 3.6) {
-        // Kıyı şeridi: gürültüyle kırılan, düzensiz kum-çimen sınırı.
-        const t = smoothstep(1.2, 3.6, h + (n - 0.5) * 1.4);
+        // Kıyı şeridi: yumuşak kum-çimen sınırı.
+        const t = smoothstep(1.2, 3.6, h + (n - 0.5) * 1.2);
         color.copy(sandDry).lerp(grassDry, t);
-        color.multiplyScalar(0.94 + fine * 0.1);
+        color.multiplyScalar(0.97 + fine * 0.05);
       } else if (h > 38 || slope > 0.62) {
-        // Yüksek ve dik yerlerde çıplak kaya; aralarda tutunmuş çimen.
-        color.copy(rock).lerp(rockDark, clamp(fine * 0.8 + 0.1, 0, 1));
-        color.lerp(grassShade, Math.max(0, 1 - (h - 38) / 14) * 0.22);
-        color.multiplyScalar(0.92 + n * 0.14);
+        // Yüksek ve dik yamaçlarda açık kireçtaşı kaya.
+        color.copy(rock).lerp(rockDark, clamp(fine * 0.55 + 0.1, 0, 1));
+        color.lerp(grassShade, Math.max(0, 1 - (h - 38) / 14) * 0.2);
+        color.multiplyScalar(0.96 + n * 0.08);
       } else {
-        // Ana çimen örtüsü: leke leke kuru/zeytin tonlar, eğimde koyulaşma.
-        color.copy(grassOlive).lerp(grassDry, clamp(blotch * 1.15 - 0.1, 0, 1));
-        color.lerp(grassShade, smoothstep(0.22, 0.55, slope) * 0.6);
-        color.lerp(grassDry, clamp(fine - 0.5, 0, 1) * 0.25);
-        color.lerp(rock, smoothstep(26, 44, h) * 0.55);
-        // Yüksek frekanslı toprak yamaları (patikalar, aşınmış alanlar).
-        const dirtPatch = smoothstep(0.58, 0.78, fbm(x * 0.09 + 7, z * 0.09 - 2, 3));
-        color.lerp(dirt, dirtPatch * 0.5);
-        if (zoneNear) color.lerp(dirt, 0.3);
+        // Ana çayır örtüsü: ferah güneşli ve gölge yeşil tonlar.
+        color.copy(grassOlive).lerp(grassDry, clamp(blotch * 1.05 - 0.05, 0, 1));
+        color.lerp(grassShade, smoothstep(0.24, 0.58, slope) * 0.45);
+        color.lerp(grassDry, clamp(fine - 0.48, 0, 1) * 0.2);
+        color.lerp(rock, smoothstep(28, 44, h) * 0.48);
+        // Yumuşak patika ve aşınmış toprak tonlaması.
+        const dirtPatch = smoothstep(0.62, 0.82, fbm(x * 0.08 + 7, z * 0.08 - 2, 2));
+        color.lerp(dirt, dirtPatch * 0.28);
+        if (zoneNear) color.lerp(dirt, 0.22);
       }
 
-      // Tepe başına hafif ton/parlaklık sapması: geniş yüzeyler tek renk görünmesin.
-      const v = 0.94 + ((fine * 0.6 + n * 0.4) - 0.5) * 0.14;
+      // Tepe başına çok hafif ton sapması (göz yormayan temiz yüzey).
+      const v = 0.96 + ((fine * 0.5 + n * 0.5) - 0.5) * 0.08;
       color.multiplyScalar(v);
       colors[i * 3] = color.r;
       colors[i * 3 + 1] = color.g;
@@ -816,39 +812,35 @@ export class World {
       vertexColors: true,
       map: tset.map,
       normalMap: tset.normalMap,
-      normalScale: new THREE.Vector2(0.6, 0.6),
+      normalScale: new THREE.Vector2(0.28, 0.28),
       roughnessMap: tset.ormMap,
       metalnessMap: tset.ormMap,
       aoMap: tset.ormMap,
-      aoMapIntensity: 0.75,
+      aoMapIntensity: 0.35,
       roughness: 1,
       metalness: 1,
       dithering: true,
     });
-    // İki ölçekli kırılma: makro leke (≈110 m) ve mikro detay (≈4.6 m) doku tekrarını çözer.
+    // Yumuşak makro renk kırılması (0.94..1.05); göz yoran yüksek frekanslı uDetailMap paraziti kaldırıldı.
     const macroMap = this.macroMap;
-    const detailMap = this.detailMap;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uMacroMap = { value: macroMap };
-      shader.uniforms.uDetailMap = { value: detailMap };
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
-          '#include <common>\nuniform sampler2D uMacroMap;\nuniform sampler2D uDetailMap;',
+          '#include <common>\nuniform sampler2D uMacroMap;',
         )
         .replace(
           '#include <map_fragment>',
           `#include <map_fragment>
           vec3 macroTex = texture2D(uMacroMap, vMapUv * 0.09 + vec2(0.37, 0.61)).rgb;
           float macroLum = dot(macroTex, vec3(0.3333));
-          float dryTint = smoothstep(0.3, 0.72, macroTex.r - macroTex.b + 0.5);
-          diffuseColor.rgb *= mix(0.84, 1.08, macroLum);
-          diffuseColor.rgb *= mix(vec3(0.96, 1.0, 0.93), vec3(1.07, 1.01, 0.9), dryTint);
-          float detSample = texture2D(uDetailMap, vMapUv * 2.17).r;
-          diffuseColor.rgb *= mix(0.8, 1.14, detSample);`,
+          float dryTint = smoothstep(0.32, 0.7, macroTex.r - macroTex.b + 0.5);
+          diffuseColor.rgb *= mix(0.94, 1.05, macroLum);
+          diffuseColor.rgb *= mix(vec3(0.98, 1.01, 0.97), vec3(1.03, 1.01, 0.96), dryTint);`,
         );
     };
-    mat.customProgramCacheKey = () => 'terrain-pbr-v1';
+    mat.customProgramCacheKey = () => 'terrain-pbr-v2';
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     mesh.castShadow = false;
@@ -879,7 +871,7 @@ export class World {
     heightTex.wrapT = THREE.ClampToEdgeWrapping;
     heightTex.needsUpdate = true;
 
-    const geo = new THREE.PlaneGeometry(4000, 4000, 1, 1);
+    const geo = new THREE.PlaneGeometry(4000, 4000, 64, 64);
     geo.rotateX(-Math.PI / 2);
     const waterTex = createWaterTextures(this.maxAniso);
     const mat = new THREE.ShaderMaterial({
@@ -956,20 +948,20 @@ export class World {
           float ndv = max(dot(normal, viewDir), 0.0);
           float fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
 
-          vec3 shallow = vec3(0.075, 0.33, 0.36);
-          vec3 deep = vec3(0.014, 0.075, 0.155);
+          vec3 shallow = vec3(0.08, 0.42, 0.48);
+          vec3 deep = vec3(0.02, 0.14, 0.28);
           vec3 base = mix(shallow, deep, smoothstep(0.0, 11.0, depth));
-          // Sığ kıyıda kumun suya vuran sıcak yansıması.
-          base = mix(base, vec3(0.24, 0.42, 0.37), smoothstep(2.8, 0.0, depth) * 0.45);
+          // Sığ kıyıda altın kumun suya vuran temiz yansıması.
+          base = mix(base, vec3(0.24, 0.5, 0.46), smoothstep(2.8, 0.0, depth) * 0.42);
 
           vec3 reflectDir = reflect(-viewDir, normal);
-          vec3 skyTint = mix(vec3(0.68, 0.64, 0.54), vec3(0.27, 0.42, 0.60),
+          vec3 skyTint = mix(vec3(0.76, 0.86, 0.94), vec3(0.30, 0.56, 0.82),
                              clamp(reflectDir.y * 1.6, 0.0, 1.0));
           vec3 col = mix(base, skyTint, fres * 0.72);
 
           vec3 halfV = normalize(uSunDir + viewDir);
           float spec = pow(max(dot(normal, halfV), 0.0), 180.0);
-          col += uSunColor * spec * 1.6;
+          col += uSunColor * spec * 1.5;
 
           // Kıyı köpüğü: derinliğe bağlı bant + iki katmanlı, kayan damarlı doku.
           float foamBand = smoothstep(1.8, 0.02, depth);
@@ -979,7 +971,7 @@ export class World {
           float f2 = texture2D(uFoamMap, fuv2).r;
           float foamNoise = smoothstep(0.34, 0.82, f1 * 0.62 + f2 * 0.48);
           float foam = foamBand * (0.3 + 0.7 * foamNoise);
-          col = mix(col, vec3(0.88, 0.89, 0.84), clamp(foam, 0.0, 1.0) * 0.62);
+          col = mix(col, vec3(0.94, 0.97, 0.98), clamp(foam, 0.0, 1.0) * 0.62);
 
           float alpha = mix(0.62, 0.95, smoothstep(0.0, 7.0, depth));
           alpha = max(alpha, fres * 0.85);
@@ -993,7 +985,8 @@ export class World {
     });
     const water = new THREE.Mesh(geo, mat);
     water.position.y = WORLD.waterLevel;
-    water.renderOrder = 2;
+    // Şeffaf geçişte en önce çiz ki izler, parçacıklar, isimler ve bölge halkaları suyun arkasında kaybolmasın.
+    water.renderOrder = -1;
     this.scene.add(water);
     this.water = water;
     this.waterMat = mat;
@@ -1007,24 +1000,28 @@ export class World {
     const moss = new THREE.Color(0x566b3c);
     const propRand = mulberry32(20261122);
 
-    // --- Kök Çıkıntılı ve Dallı Ağaç Gövdeleri (Kabuk PBR Seti) -----------
+    const inDockCorridor = (x, z) => x >= 24 && x <= 36 && z >= 515 && z <= 617;
+    const visibleTrees = TREES.filter((t) => !inDockCorridor(t.x, t.z));
+
+    // --- Kök Çıkıntılı ve Dallı Ağaç Gövdeleri (Temiz Kabuk PBR Seti) -----------
     const trunkGeo = createSculptedTreeTrunkGeo();
-    const trunkMat = this.pbrMaterial('bark', { normalScale: 1.0 });
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, TREES.length);
+    const trunkMat = this.pbrMaterial('bark', { normalScale: 0.45, aoMapIntensity: 0.45 });
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, Math.max(1, visibleTrees.length));
+    trunks.count = visibleTrees.length;
     trunks.castShadow = true;
     trunks.receiveShadow = true;
 
-    const pines = TREES.filter((t) => t.variant === 0);
-    const leafs = TREES.filter((t) => t.variant === 1);
+    const pines = visibleTrees.filter((t) => t.variant === 0);
+    const leafs = visibleTrees.filter((t) => t.variant === 1);
 
-    // Çam Ağaçları: 4 katmanlı, etekleri sarkık ibreli çam dalları (çam ibresi seti)
+    // Çam Ağaçları: 4 katmanlı, temiz yeşil çam dalları (üst parlak, alt tok gölge)
     const pineGeo = createSculptedPineBoughGeo();
-    const pineMat = this.pbrMaterial('pine', { normalScale: 1.0 });
+    const pineMat = this.pbrMaterial('pine', { normalScale: 0.45, aoMapIntensity: 0.45 });
     const pineLayers = [
-      { y: 0.28, r: 2.55, h: 3.3, j: 0.22, lightBias: -0.03 },
+      { y: 0.28, r: 2.55, h: 3.3, j: 0.22, lightBias: -0.05 },
       { y: 0.47, r: 2.1, h: 3.0, j: 0.18, lightBias: -0.01 },
-      { y: 0.65, r: 1.58, h: 2.65, j: 0.14, lightBias: 0.015 },
-      { y: 0.82, r: 1.05, h: 2.25, j: 0.09, lightBias: 0.04 },
+      { y: 0.65, r: 1.58, h: 2.65, j: 0.14, lightBias: 0.03 },
+      { y: 0.82, r: 1.05, h: 2.25, j: 0.09, lightBias: 0.075 },
     ];
     const pineMeshes = pineLayers.map(() => {
       const m = new THREE.InstancedMesh(pineGeo, pineMat, pines.length);
@@ -1033,15 +1030,15 @@ export class World {
       return m;
     });
 
-    // Geniş Yapraklı Ağaçlar: 5 ayrı organik yaprak kubbesinden oluşan zengin ağaç tacı
+    // Geniş Yapraklı Ağaçlar: 5 ayrı organik yaprak kubbesinden oluşan zengin ve temiz taç
     const leafGeos = [1, 2, 3, 4, 5].map((seed) => createSculptedCanopyGeo(seed));
-    const leafMat = this.pbrMaterial('foliage', { normalScale: 0.95 });
+    const leafMat = this.pbrMaterial('foliage', { normalScale: 0.45, aoMapIntensity: 0.45 });
     const leafBlobs = [
-      { x: 0, y: 0.72, z: 0, r: 2.35, h: 1.85, lightBias: 0.01 },
-      { x: 1.18, y: 0.6, z: 0.48, r: 1.68, h: 1.42, lightBias: -0.02 },
-      { x: -1.05, y: 0.63, z: -0.78, r: 1.56, h: 1.35, lightBias: -0.025 },
-      { x: -0.45, y: 0.62, z: 1.12, r: 1.5, h: 1.3, lightBias: -0.015 },
-      { x: 0.18, y: 0.86, z: -0.15, r: 1.55, h: 1.28, lightBias: 0.045 },
+      { x: 0, y: 0.72, z: 0, r: 2.35, h: 1.85, lightBias: 0.0 },
+      { x: 1.18, y: 0.6, z: 0.48, r: 1.68, h: 1.42, lightBias: -0.05 },
+      { x: -1.05, y: 0.63, z: -0.78, r: 1.56, h: 1.35, lightBias: -0.055 },
+      { x: -0.45, y: 0.62, z: 1.12, r: 1.5, h: 1.3, lightBias: -0.035 },
+      { x: 0.18, y: 0.86, z: -0.15, r: 1.55, h: 1.28, lightBias: 0.075 },
     ];
     const leafMeshes = leafBlobs.map((_, idx) => {
       const m = new THREE.InstancedMesh(leafGeos[idx], leafMat, leafs.length);
@@ -1050,7 +1047,7 @@ export class World {
       return m;
     });
 
-    TREES.forEach((tree, i) => {
+    visibleTrees.forEach((tree, i) => {
       dummy.position.set(tree.x, tree.y - 0.18, tree.z);
       dummy.rotation.set((propRand() - 0.5) * 0.05, tree.rot, (propRand() - 0.5) * 0.05);
       const sx = tree.scale * (0.94 + propRand() * 0.14);
@@ -1058,16 +1055,16 @@ export class World {
       dummy.scale.set(sx, tree.h * 0.66, sz);
       dummy.updateMatrix();
       trunks.setMatrixAt(i, dummy.matrix);
-      color.setHSL(0.068 + propRand() * 0.028, 0.26 + propRand() * 0.14, 0.34 + propRand() * 0.1);
+      color.setHSL(0.072 + propRand() * 0.02, 0.32 + propRand() * 0.1, 0.4 + propRand() * 0.08);
       trunks.setColorAt(i, color);
     });
 
     pines.forEach((tree, i) => {
       const leanX = (propRand() - 0.5) * 0.55;
       const leanZ = (propRand() - 0.5) * 0.55;
-      const hue = 0.25 + propRand() * 0.05;
-      const sat = 0.3 + propRand() * 0.14;
-      const light = 0.4 + propRand() * 0.1;
+      const hue = 0.31 + propRand() * 0.04;
+      const sat = 0.38 + propRand() * 0.1;
+      const light = 0.36 + propRand() * 0.08;
       const winterTint = propRand() < 0.08;
       pineLayers.forEach((layer, li) => {
         const jx = (propRand() - 0.5) * layer.j;
@@ -1090,12 +1087,12 @@ export class World {
         dummy.updateMatrix();
         pineMeshes[li].setMatrixAt(i, dummy.matrix);
         if (winterTint) {
-          color.setHSL(0.17 + propRand() * 0.03, 0.24, 0.42 + layer.lightBias + propRand() * 0.05);
+          color.setHSL(0.29 + propRand() * 0.03, 0.3, 0.42 + layer.lightBias + propRand() * 0.04);
         } else {
           color.setHSL(
-            hue + (propRand() - 0.5) * 0.018,
+            hue + (propRand() - 0.5) * 0.014,
             sat,
-            clamp(light + layer.lightBias + (propRand() - 0.5) * 0.025, 0.3, 0.56),
+            clamp(light + layer.lightBias + (propRand() - 0.5) * 0.02, 0.26, 0.54),
           );
         }
         pineMeshes[li].setColorAt(i, color);
@@ -1104,9 +1101,9 @@ export class World {
 
     leafs.forEach((tree, i) => {
       const autumn = propRand() < 0.1;
-      const baseHue = autumn ? 0.085 + propRand() * 0.03 : 0.2 + propRand() * 0.07;
-      const baseSat = autumn ? 0.44 : 0.32 + propRand() * 0.14;
-      const baseLight = autumn ? 0.5 : 0.42 + propRand() * 0.09;
+      const baseHue = autumn ? 0.095 + propRand() * 0.025 : 0.25 + propRand() * 0.05;
+      const baseSat = autumn ? 0.56 : 0.42 + propRand() * 0.1;
+      const baseLight = autumn ? 0.52 : 0.42 + propRand() * 0.07;
       leafBlobs.forEach((blob, bi) => {
         const cos = Math.cos(tree.rot);
         const sin = Math.sin(tree.rot);
@@ -1160,8 +1157,8 @@ export class World {
     };
     leafs.forEach((tree) => {
       const autumn = cardRand() < 0.1;
-      const hue = autumn ? 0.09 + cardRand() * 0.03 : 0.2 + cardRand() * 0.07;
-      const sat = autumn ? 0.44 : 0.33 + cardRand() * 0.12;
+      const hue = autumn ? 0.095 + cardRand() * 0.025 : 0.25 + cardRand() * 0.05;
+      const sat = autumn ? 0.54 : 0.42 + cardRand() * 0.08;
       const cos = Math.cos(tree.rot);
       const sin = Math.sin(tree.rot);
       leafBlobs.forEach((blob) => {
@@ -1177,9 +1174,9 @@ export class World {
             cy + (cardRand() - 0.5) * blob.h * tree.scale * 0.9,
             tree.z + oz + Math.sin(a) * rr,
             cs,
-            hue + (cardRand() - 0.5) * 0.02,
+            hue + (cardRand() - 0.5) * 0.016,
             sat,
-            0.44 + cardRand() * 0.1,
+            clamp(0.46 + blob.lightBias + (cardRand() - 0.5) * 0.06, 0.34, 0.6),
           );
         }
       });
@@ -1187,8 +1184,8 @@ export class World {
     pines.forEach((tree) => {
       const leanX = (cardRand() - 0.5) * 0.55;
       const leanZ = (cardRand() - 0.5) * 0.55;
-      const hue = 0.25 + cardRand() * 0.05;
-      const sat = 0.3 + cardRand() * 0.12;
+      const hue = 0.31 + cardRand() * 0.04;
+      const sat = 0.38 + cardRand() * 0.08;
       pineLayers.forEach((layer) => {
         for (let k = 0; k < 2; k++) {
           const a = cardRand() * Math.PI * 2;
@@ -1199,9 +1196,9 @@ export class World {
             tree.y + tree.h * layer.y + (cardRand() - 0.5) * layer.h * tree.scale * 0.35,
             tree.z + leanZ * layer.y + Math.sin(a) * rr,
             cs,
-            hue + (cardRand() - 0.5) * 0.02,
+            hue + (cardRand() - 0.5) * 0.016,
             sat,
-            0.38 + cardRand() * 0.1,
+            clamp(0.4 + layer.lightBias + (cardRand() - 0.5) * 0.05, 0.28, 0.56),
           );
         }
       });
@@ -1259,30 +1256,31 @@ export class World {
     }
 
     // --- Kıyı Palmiyeleri (shared/map.js PALMS ile deterministik & çarpışmalı) ---
+    const visiblePalms = PALMS.filter((p) => !inDockCorridor(p.x, p.z));
     const palmTrunkGeo = createSculptedPalmTrunkGeo();
-    const palmTrunkMat = this.pbrMaterial('palmBark', { normalScale: 1.0 });
-    const palmTrunks = new THREE.InstancedMesh(palmTrunkGeo, palmTrunkMat, Math.max(1, PALMS.length));
+    const palmTrunkMat = this.pbrMaterial('palmBark', { normalScale: 0.45, aoMapIntensity: 0.45 });
+    const palmTrunks = new THREE.InstancedMesh(palmTrunkGeo, palmTrunkMat, Math.max(1, visiblePalms.length));
     palmTrunks.castShadow = true;
     palmTrunks.receiveShadow = true;
-    palmTrunks.count = PALMS.length;
+    palmTrunks.count = visiblePalms.length;
 
     const frondGeo = createSculptedPalmFrondGeo();
-    const frondMat = this.pbrMaterial('palm', { normalScale: 0.9 });
+    const frondMat = this.pbrMaterial('palm', { normalScale: 0.45, aoMapIntensity: 0.45 });
     const frondsPerPalm = 9;
-    const fronds = new THREE.InstancedMesh(frondGeo, frondMat, Math.max(1, PALMS.length * frondsPerPalm));
+    const fronds = new THREE.InstancedMesh(frondGeo, frondMat, Math.max(1, visiblePalms.length * frondsPerPalm));
     fronds.castShadow = true;
     fronds.receiveShadow = true;
     fronds.count = 0;
 
     let frondIndex = 0;
-    PALMS.forEach((palm, i) => {
+    visiblePalms.forEach((palm, i) => {
       const h = palm.h;
       dummy.position.set(palm.x, palm.y - 0.14, palm.z);
       dummy.rotation.set(0, palm.rot, palm.lean);
       dummy.scale.set(palm.scale, h, palm.scale);
       dummy.updateMatrix();
       palmTrunks.setMatrixAt(i, dummy.matrix);
-      color.setHSL(0.085 + propRand() * 0.02, 0.24 + propRand() * 0.08, 0.42 + propRand() * 0.08);
+      color.setHSL(0.082 + propRand() * 0.018, 0.3 + propRand() * 0.08, 0.46 + propRand() * 0.06);
       palmTrunks.setColorAt(i, color);
 
       // Eğik ve hafif kıvrımlı gövdenin tepe noktası
@@ -1304,9 +1302,9 @@ export class World {
         dummy.updateMatrix();
         fronds.setMatrixAt(frondIndex, dummy.matrix);
         color.setHSL(
-          0.22 + propRand() * 0.05,
-          0.34 + propRand() * 0.1,
-          (isUpperCrown ? 0.44 : 0.38) + propRand() * 0.07,
+          0.27 + propRand() * 0.04,
+          0.44 + propRand() * 0.08,
+          (isUpperCrown ? 0.48 : 0.4) + propRand() * 0.06,
         );
         fronds.setColorAt(frondIndex, color);
         frondIndex++;
@@ -1318,15 +1316,15 @@ export class World {
     if (palmTrunks.instanceColor) palmTrunks.instanceColor.needsUpdate = true;
     fronds.instanceMatrix.needsUpdate = true;
     if (fronds.instanceColor) fronds.instanceColor.needsUpdate = true;
-    if (PALMS.length) {
+    if (visiblePalms.length) {
       this.scene.add(palmTrunks);
       this.scene.add(fronds);
       this.palmMeshes.push(palmTrunks, fronds);
     }
 
-    // --- Kayalar & Çoklu Kaya Kütleleri (Granit PBR Seti & %100 Katı Çarpışmalı) ---
+    // --- Kayalar & Çoklu Kaya Kütleleri (Temiz Kireçtaşı / Granit PBR Seti) ---
     const rockGeos = [0, 1, 2, 3].map((v) => createSculptedRockGeo(v));
-    const rockMat = this.pbrMaterial('rock', { normalScale: 1.0 });
+    const rockMat = this.pbrMaterial('rock', { normalScale: 0.6, aoMapIntensity: 0.55 });
     const rockGroups = [[], [], [], []];
     ROCKS.forEach((r) => rockGroups[r.variant % 4].push(r));
     rockGroups.forEach((list, gi) => {
@@ -1386,9 +1384,11 @@ export class World {
       createSculptedCanopyGeo(17),
       createSculptedCanopyGeo(23),
     ];
-    const bushMat = this.pbrMaterial('foliage', { normalScale: 0.85 });
+    const bushMat = this.pbrMaterial('foliage', { normalScale: 0.45, aoMapIntensity: 0.45 });
     const bushGroups = [[], [], []];
-    BUSHES.forEach((b) => bushGroups[b.variant % 3].push(b));
+    BUSHES.forEach((b) => {
+      if (!inDockCorridor(b.x, b.z)) bushGroups[b.variant % 3].push(b);
+    });
     bushGroups.forEach((list, gi) => {
       if (!list.length) return;
       const mesh = new THREE.InstancedMesh(bushGeos[gi], bushMat, list.length);
@@ -1404,8 +1404,8 @@ export class World {
         dummy.scale.set(s, s * (0.58 + propRand() * 0.2), s * (0.92 + propRand() * 0.18));
         dummy.updateMatrix();
         mesh.setMatrixAt(i, dummy.matrix);
-        if (propRand() < 0.16) color.setHSL(0.12 + propRand() * 0.04, 0.32, 0.42 + propRand() * 0.06);
-        else color.setHSL(0.2 + propRand() * 0.07, 0.28 + propRand() * 0.12, 0.38 + propRand() * 0.09);
+        if (propRand() < 0.14) color.setHSL(0.11 + propRand() * 0.03, 0.38, 0.46 + propRand() * 0.05);
+        else color.setHSL(0.25 + propRand() * 0.05, 0.38 + propRand() * 0.1, 0.4 + propRand() * 0.08);
         mesh.setColorAt(i, color);
       });
       mesh.instanceMatrix.needsUpdate = true;
@@ -1468,7 +1468,7 @@ export class World {
       dummy.scale.set(gr.scale * (0.85 + propRand() * 0.3), hs, gr.scale * (0.85 + propRand() * 0.3));
       dummy.updateMatrix();
       grass.setMatrixAt(i, dummy.matrix);
-      color.setHSL(0.13 + propRand() * 0.09, 0.22 + propRand() * 0.14, 0.56 + propRand() * 0.18);
+      color.setHSL(0.24 + propRand() * 0.06, 0.34 + propRand() * 0.12, 0.48 + propRand() * 0.14);
       grass.setColorAt(i, color);
     });
     grass.instanceMatrix.needsUpdate = true;
@@ -1525,9 +1525,9 @@ export class World {
         dummy.updateMatrix();
         mesh.setMatrixAt(n, dummy.matrix);
         color.setHSL(
-          0.135 + hashCell(ix, iz, 16) * 0.085,
-          0.24 + hashCell(ix, iz, 17) * 0.14,
-          0.52 + hashCell(ix, iz, 18) * 0.16,
+          0.24 + hashCell(ix, iz, 16) * 0.06,
+          0.34 + hashCell(ix, iz, 17) * 0.12,
+          0.46 + hashCell(ix, iz, 18) * 0.14,
         );
         mesh.setColorAt(n, color);
         n++;
@@ -1585,7 +1585,7 @@ export class World {
     const key = `cone:${r}:${h}:${seg}:${tile}`;
     let geo = this.geoCache.get(key);
     if (!geo) {
-      geo = new THREE.ConeGeometry(r, h, seg, 1, true);
+      geo = new THREE.ConeGeometry(r, h, seg, 1, false);
       if (texture) {
         const perim = seg === 4 ? 4 * r * Math.SQRT2 : 2 * Math.PI * r;
         const slant = Math.hypot(h, seg === 4 ? r * Math.SQRT1_2 : r);
@@ -1595,7 +1595,7 @@ export class World {
       }
       this.geoCache.set(key, geo);
     }
-    const mesh = new THREE.Mesh(geo, this.material(color, texture));
+    const mesh = new THREE.Mesh(geo, this.material(color, texture, { side: THREE.DoubleSide }));
     mesh.position.set(x, y, z);
     mesh.rotation.y = rotY;
     mesh.castShadow = shadow;
@@ -1894,10 +1894,20 @@ export class World {
           break;
         }
         case 'hay': {
+          const cosR = Math.cos(s.rot);
+          const sinR = Math.sin(s.rot);
+          let minY = s.y;
+          for (const [lx, lz] of [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0], [-1.0, 0], [1.0, 0]]) {
+            const wx = s.x + lx * cosR + lz * sinR;
+            const wz = s.z - lx * sinR + lz * cosR;
+            minY = Math.min(minY, heightAt(wx, wz));
+          }
+          const sink = Math.min(-0.25, (minY - s.y) - 0.08);
+          const hy = 1.1 + sink;
           const hayGeo = scaleGeometryUv(new THREE.CylinderGeometry(1.1, 1.1, 2, 16), 8, 2);
           const hay = new THREE.Mesh(hayGeo, this.material(0xc9ab62, 'sand'));
           hay.rotation.z = Math.PI / 2;
-          hay.position.y = 1.1;
+          hay.position.y = hy;
           hay.castShadow = true;
           hay.receiveShadow = true;
           group.add(hay);
@@ -1905,7 +1915,7 @@ export class World {
           for (const bx of [-0.55, 0.55]) {
             const band = new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.035, 5, 18), bandMat);
             band.rotation.y = Math.PI / 2;
-            band.position.set(bx, 1.1, 0);
+            band.position.set(bx, hy, 0);
             group.add(band);
           }
           break;
@@ -1980,33 +1990,50 @@ export class World {
 
   buildDock() {
     const group = new THREE.Group();
-    for (let z = 520; z <= 614; z += 4) {
-      const y = heightAt(30, z) + 0.06;
-      this.addBox(group, 9, 0.22, 3.7, 30, y, z, 0xa9885c, 'wood');
-      // Kirişler (iskele altı boydan boya)
-      if ((z - 520) % 8 === 0) {
-        this.addBox(group, 0.24, 0.3, 4.0, 26.2, y - 0.24, z, 0x6b5035, 'wood');
-        this.addBox(group, 0.24, 0.3, 4.0, 33.8, y - 0.24, z, 0x6b5035, 'wood');
+    // İskele en yüksek kıyı kenarından (+0.22 m) üstte kesintisiz eğimli olarak uzanır.
+    const dockY = (z) => Math.max(2.1, heightAt(25.8, z), heightAt(30, z), heightAt(34.2, z)) + 0.22;
+    for (let z = 516; z < 612; z += 4) {
+      const z2 = Math.min(614, z + 4);
+      const dz = z2 - z;
+      const y1 = z === 516 ? Math.max(2.1, heightAt(30, z)) + 0.04 : dockY(z);
+      const y2 = dockY(z2);
+      const dy = y2 - y1;
+      const len = Math.hypot(dz, dy);
+      const deck = this.addBox(group, 9, 0.22, len + 0.14, 30, (y1 + y2) * 0.5, (z + z2) * 0.5, 0xa9885c, 'wood');
+      deck.rotation.x = -Math.atan2(dy, dz);
+      // Kirişler ve kazıklar (iskele altı boydan boya)
+      if ((z - 520) % 8 === 0 && z >= 520) {
+        const by = dockY(z);
+        this.addBox(group, 0.24, 0.3, 4.0, 26.2, by - 0.24, z, 0x6b5035, 'wood');
+        this.addBox(group, 0.24, 0.3, 4.0, 33.8, by - 0.24, z, 0x6b5035, 'wood');
         for (const x of [26.4, 33.6]) {
           const ground = heightAt(x, z);
-          const postH = Math.max(2, y - ground + 2.2);
-          this.addCyl(group, 0.22, 0.27, postH, 8, x, y - postH / 2 + 0.2, z, 0x6b4d31, 'wood');
+          const postH = Math.max(2, by - ground + 2.2);
+          this.addCyl(group, 0.22, 0.27, postH, 8, x, by - postH / 2 + 0.1, z, 0x6b4d31, 'wood');
         }
       }
     }
-    // Korkuluk
-    for (let z = 526; z <= 610; z += 12) {
-      for (const x of [25.8, 34.2]) {
-        const y = heightAt(x, z) + 0.06;
+    // Korkuluk direkleri ve iskele eğimini takip eden segmentli küpeşte
+    const railZs = [];
+    for (let z = 526; z <= 610; z += 12) railZs.push(z);
+    for (const x of [25.8, 34.2]) {
+      for (let i = 0; i < railZs.length; i++) {
+        const z = railZs[i];
+        const y = dockY(z);
         this.addBox(group, 0.13, 1.15, 0.13, x, y + 0.58, z, 0x74543a, 'wood');
+        if (i < railZs.length - 1) {
+          const z2 = railZs[i + 1];
+          const y2 = dockY(z2);
+          const dz = z2 - z;
+          const dy = y2 - y;
+          const len = Math.hypot(dz, dy);
+          const rail = this.addBox(group, 0.09, 0.09, len + 0.06, x, (y + y2) * 0.5 + 1.02, (z + z2) * 0.5, 0x7e5d40, 'wood');
+          rail.rotation.x = -Math.atan2(dy, dz);
+        }
       }
     }
-    for (const x of [25.8, 34.2]) {
-      const y0 = heightAt(x, 526) + 0.06;
-      this.addBox(group, 0.09, 0.09, 88, x, y0 + 1.02, 568, 0x7e5d40, 'wood');
-    }
     // İskele sonunda fener ve sandık
-    const endY = heightAt(30, 606) + 0.06;
+    const endY = dockY(606) + 0.11;
     this.addBox(group, 0.13, 3.2, 0.13, 33.2, endY + 1.6, 606, 0x3d3d3d, 'metal');
     const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 6), this.material(0xffd28a, null, { emissive: 0xffd28a, emissiveIntensity: 1.8 }));
     lamp.position.set(33.2, endY + 3.3, 606);
@@ -2065,6 +2092,7 @@ export class World {
       const ring = new THREE.Mesh(new THREE.RingGeometry(zone.captureRadius - 1.35, zone.captureRadius, 80), ringMat);
       ring.rotation.x = -Math.PI / 2;
       ring.position.y = 0.12;
+      ring.renderOrder = 3;
       group.add(ring);
 
       const innerMat = new THREE.MeshBasicMaterial({
@@ -2077,6 +2105,7 @@ export class World {
       const inner = new THREE.Mesh(new THREE.CircleGeometry(zone.captureRadius - 1.4, 64), innerMat);
       inner.rotation.x = -Math.PI / 2;
       inner.position.y = 0.08;
+      inner.renderOrder = 3;
       group.add(inner);
 
       // Üs çevresinde 8 adet taktik sınır işaret direği — bölge başına 2 birleştirilmiş mesh (112 -> 14 draw call)
@@ -2143,6 +2172,7 @@ export class World {
       });
       const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 5.2, 38, 16, 1, true), beamMat);
       beam.position.y = 19;
+      beam.renderOrder = 3;
       group.add(beam);
 
       // Yüksek Kontrastlı Üs İsim Tabelası
@@ -2161,16 +2191,17 @@ export class World {
       ctx.font = 'bold 38px Segoe UI, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(zone.name.toUpperCase(), 260, 56);
+      ctx.fillText(zone.name.toLocaleUpperCase('tr-TR'), 260, 56);
       ctx.fillStyle = '#f0b24a';
       ctx.font = 'bold 20px Segoe UI, sans-serif';
-      ctx.fillText(`★ ${zone.label.toUpperCase()} ★`, 260, 94);
+      ctx.fillText(`★ ${zone.label.toLocaleUpperCase('tr-TR')} ★`, 260, 94);
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
       const spriteMat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
       const sprite = new THREE.Sprite(spriteMat);
       sprite.position.y = 12.4;
       sprite.scale.set(8.8, 2.45, 1);
+      sprite.renderOrder = 3;
       group.add(sprite);
 
       this.scene.add(group);

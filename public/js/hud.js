@@ -1,9 +1,10 @@
 // Menü, HUD, taktik harita, doğma haritası, silah hotbar, skor tablosu ve ayarlar.
-import { TEAMS, WORLD, formatTime, clamp } from '/shared/config.js';
+import { TEAMS, WORLD, MATCH, formatTime, clamp } from '/shared/config.js';
 import { ZONES, terrainHeightAt } from '/shared/map.js';
 import { WEAPONS, WEAPON_ORDER, weaponFor } from '/shared/weapons.js';
 
 const $ = (id) => document.getElementById(id);
+const trUpper = (s) => String(s ?? '').toLocaleUpperCase('tr-TR');
 
 const DEFAULT_SETTINGS = {
   sensitivity: 1.0,
@@ -46,16 +47,19 @@ function statBars(id) {
 
 function weaponCard(id, selected) {
   const w = WEAPONS[id];
-  const badge = w.classBadge || (id === 'pistol' ? 'SCOOTER' : '');
+  const badge = id === 'sniper' ? '4× DÜRBÜN' : (w.classBadge || (id === 'pistol' ? 'SCOOTER' : ''));
   return `
     <button class="weapon-card ${selected ? 'selected' : ''}" data-weapon="${id}" title="${w.description}">
       ${badge ? `<span class="wc-bonus">${badge}</span>` : ''}
-      <div class="wc-top"><b>${w.name.toUpperCase()}</b><small>${w.shortName}</small></div>
+      <div class="wc-top"><b>${trUpper(w.name)}</b><small>${w.shortName}</small></div>
       ${statBars(id)}
     </button>`;
 }
 
+const isFinitePos = (p) => !!p && typeof p.x === 'number' && typeof p.z === 'number' && Number.isFinite(p.x) && Number.isFinite(p.z);
+
 export function gridSectorFor(x, z) {
+  if (typeof x !== 'number' || typeof z !== 'number' || !Number.isFinite(x) || !Number.isFinite(z)) return '—';
   const cols = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
   const cx = clamp(Math.floor(((x / WORLD.size) + 0.5) * 8), 0, 7);
   const cz = clamp(Math.floor(((z / WORLD.size) + 0.5) * 8), 0, 7);
@@ -63,9 +67,15 @@ export function gridSectorFor(x, z) {
 }
 
 export function formatNorthEast(x, z) {
+  if (typeof x !== 'number' || typeof z !== 'number' || !Number.isFinite(x) || !Number.isFinite(z)) return '—';
   const north = Math.round(WORLD.half - z);
   const east = Math.round(WORLD.half + x);
   return `${north}.K ${east}.D`;
+}
+
+export function formatLiveCoords(x, z) {
+  if (typeof x !== 'number' || typeof z !== 'number' || !Number.isFinite(x) || !Number.isFinite(z)) return '—';
+  return `${gridSectorFor(x, z)} · X ${Math.round(x)} Z ${Math.round(z)}`;
 }
 
 export class HUD {
@@ -106,6 +116,8 @@ export class HUD {
     this.zoneDotEls = [];
     this.zoneRowEls = new Map();
     this.hotbarSlots = new Map();
+    this._hoveringTm = false;
+    this._hoveringRm = false;
     this._cache = {};
 
     this.settings = this.loadSettings();
@@ -152,6 +164,9 @@ export class HUD {
       crosshair: $('crosshair'),
       hitmarker: $('hitmarker'),
       scope: $('scope'),
+      scopeReadout: $('scopeReadout'),
+      touchWeaponBtn: $('touchWeaponBtn'),
+      touchMapBtn: $('touchMapBtn'),
       damageVignette: $('damageVignette'),
       damageDirs: $('damageDirs'),
       hudName: $('hudName'),
@@ -450,10 +465,15 @@ export class HUD {
     // Doğma haritası etkileşimi (tıklama ve koordinat önizleme)
     if (this.el.respawnMap) {
       this.el.respawnMap.addEventListener('mousemove', (e) => {
+        this._hoveringRm = true;
         const pt = this.canvasToWorld(this.el.respawnMap, e);
         if (this.el.respawnCoords) {
-          this.el.respawnCoords.textContent = `${formatNorthEast(pt.x, pt.z)} · ${gridSectorFor(pt.x, pt.z)}`;
+          this.el.respawnCoords.textContent = formatLiveCoords(pt.x, pt.z);
         }
+      });
+      this.el.respawnMap.addEventListener('mouseleave', () => {
+        this._hoveringRm = false;
+        this.syncMapCoordsNow();
       });
       this.el.respawnMap.addEventListener('click', (e) => {
         const pt = this.canvasToWorld(this.el.respawnMap, e);
@@ -463,12 +483,30 @@ export class HUD {
 
     if (this.el.tacticalMapCanvas) {
       this.el.tacticalMapCanvas.addEventListener('mousemove', (e) => {
+        this._hoveringTm = true;
         const pt = this.canvasToWorld(this.el.tacticalMapCanvas, e);
         if (this.el.tmCoords) {
-          this.el.tmCoords.textContent = `Koordinat: ${formatNorthEast(pt.x, pt.z)} · Sektör ${gridSectorFor(pt.x, pt.z)}`;
+          this.el.tmCoords.textContent = formatLiveCoords(pt.x, pt.z);
         }
       });
+      this.el.tacticalMapCanvas.addEventListener('mouseleave', () => {
+        this._hoveringTm = false;
+        this.syncMapCoordsNow();
+      });
     }
+
+    this.el.touchWeaponBtn?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const primaryId = this.you?.primaryWeapon || this.selectedWeapon || 'pistol';
+      const next = this.you?.weapon === 'knife' ? primaryId : 'knife';
+      this.cb.onSwitchWeapon?.(next);
+    });
+    this.el.touchMapBtn?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.toggleTacticalMap();
+    });
 
     this.el.chatInput.addEventListener('keydown', (e) => {
       e.stopPropagation();
@@ -492,8 +530,10 @@ export class HUD {
 
   canvasToWorld(canvas, event) {
     const rect = canvas.getBoundingClientRect();
-    const u = clamp((event.clientX - rect.left) / (rect.width || 1), 0, 1);
-    const v = clamp((event.clientY - rect.top) / (rect.height || 1), 0, 1);
+    const cx = typeof event?.clientX === 'number' && Number.isFinite(event.clientX) ? event.clientX : rect.left + rect.width / 2;
+    const cy = typeof event?.clientY === 'number' && Number.isFinite(event.clientY) ? event.clientY : rect.top + rect.height / 2;
+    const u = clamp((cx - rect.left) / (rect.width || 1), 0, 1);
+    const v = clamp((cy - rect.top) / (rect.height || 1), 0, 1);
     return {
       x: (u - 0.5) * WORLD.size,
       z: (v - 0.5) * WORLD.size,
@@ -551,16 +591,51 @@ export class HUD {
     this.el.respawnZoneWarning.textContent = text;
   }
 
+  syncOverlayState() {
+    const anyOpen = this.menuVisible
+      || this.settingsOpen
+      || this.tacticalMapOpen
+      || this.chatOpen
+      || !this.el.respawn.classList.contains('hidden')
+      || !this.el.results.classList.contains('hidden')
+      || !this.el.pause.classList.contains('hidden');
+    document.body.classList.toggle('overlay-open', anyOpen);
+  }
+
+  syncMapCoordsNow() {
+    const rawLp = this._lastState?.localPos;
+    const lp = isFinitePos(rawLp) ? rawLp : null;
+    if (this.el.tmCoords && !this._hoveringTm) {
+      const txt = lp ? formatLiveCoords(lp.x, lp.z) : 'Sektör — · X 0 Z 0';
+      if (this._cache.tmCoordsText !== txt) {
+        this._cache.tmCoordsText = txt;
+        this.el.tmCoords.textContent = txt;
+      }
+    }
+    if (this.el.respawnCoords && !this._hoveringRm) {
+      const fallbackZone = this.zones.find((z) => z.id === this.selectedSpawnZone);
+      const validZone = isFinitePos(fallbackZone) ? fallbackZone : null;
+      const ref = lp || validZone;
+      const txt = ref ? formatLiveCoords(ref.x, ref.z) : '—';
+      if (this._cache.rmCoordsText !== txt) {
+        this._cache.rmCoordsText = txt;
+        this.el.respawnCoords.textContent = txt;
+      }
+    }
+  }
+
   openSettings() {
     this.settingsOpen = true;
     this.syncSettingsUI();
     this.el.settingsModal?.classList.remove('hidden');
+    this.syncOverlayState();
     this.cb.audio?.ui();
   }
 
   closeSettings() {
     this.settingsOpen = false;
     this.el.settingsModal?.classList.add('hidden');
+    this.syncOverlayState();
     this.cb.audio?.ui();
   }
 
@@ -568,8 +643,11 @@ export class HUD {
     const next = typeof force === 'boolean' ? force : !this.tacticalMapOpen;
     if (this.tacticalMapOpen === next) return;
     this.tacticalMapOpen = next;
+    this._hoveringTm = false;
     this.el.tacticalMapModal?.classList.toggle('hidden', !next);
+    this.syncOverlayState();
     if (next) {
+      this.syncMapCoordsNow();
       this.drawTacticalMap(this.el.tacticalMapCanvas, this._lastState, { isRespawn: false, detailed: true });
       this.cb.onMapToggled?.(true);
     } else {
@@ -641,6 +719,7 @@ export class HUD {
     this.el.results.classList.add('hidden');
     this.el.pause.classList.add('hidden');
     this.el.tacticalMapModal?.classList.add('hidden');
+    this.syncOverlayState();
     this.refreshStatus();
   }
 
@@ -652,12 +731,13 @@ export class HUD {
     this.el.results.classList.add('hidden');
     this.el.pause.classList.add('hidden');
     this.el.play.disabled = false;
+    this.syncOverlayState();
   }
 
   setIdentity(id, name, team) {
     this.localId = id;
     this.localTeam = team;
-    this.el.hudName.textContent = name.toUpperCase();
+    this.el.hudName.textContent = trUpper(name);
     this.el.teamPip.style.background = TEAMS[team].css;
     this.el.hudRole.textContent = 'PİYADE';
   }
@@ -800,12 +880,18 @@ export class HUD {
     const w = weaponFor(y.weapon);
     if (c.weapon !== y.weapon) {
       c.weapon = y.weapon;
-      this.el.weaponName.innerHTML = `${w.name.toUpperCase()} <small>${w.shortName} · ${w.className || ''}</small>`;
+      const showClass = w.className && trUpper(w.className) !== trUpper(w.name);
+      this.el.weaponName.innerHTML = showClass
+        ? `${trUpper(w.name)} <small>${w.shortName} · ${w.className}</small>`
+        : `${trUpper(w.name)} <small>${w.shortName}</small>`;
       this.el.weaponHint.textContent = w.melee
-        ? 'SOL TIK: BIÇAK DARBESİ · 1: ANA SİLAH · +%12 HIZ'
+        ? 'SOL TIK: BIÇAK · 1: ANA SİLAH · +%12 HIZ'
         : w.scope
-          ? 'SAĞ TIK: DÜRBÜN · 1: SİLAH · 2/Q: UZUN BIÇAK'
-          : 'SOL TIK: ATEŞ · SAĞ TIK: NİŞAN · 2/Q: UZUN BIÇAK';
+          ? 'SAĞ TIK: DÜRBÜN · 1: SİLAH · 2/Q: BIÇAK'
+          : 'SOL TIK: ATEŞ · SAĞ TIK: NİŞAN · 2/Q: BIÇAK';
+      if (w.scope && this.el.scopeReadout) {
+        this.el.scopeReadout.textContent = `4.0× · ${w.shortName} · ${w.range}M`;
+      }
     }
     const dispAmmo = w.melee ? '∞' : y.ammo;
     const dispRes = w.melee ? 'BIÇAK' : y.reserve;
@@ -853,7 +939,7 @@ export class HUD {
     } else {
       this.el.vehiclePrompt.classList.add('hidden');
     }
-    const roleText = y.inVeh ? (y.seat === 0 ? 'SÜRÜCÜ' : 'NİŞANCI') : state.swimming ? 'YÜZÜCÜ' : (w.className ? w.className.toUpperCase() : 'PİYADE');
+    const roleText = y.inVeh ? (y.seat === 0 ? 'SÜRÜCÜ' : 'NİŞANCI') : state.swimming ? 'YÜZÜCÜ' : (w.className ? trUpper(w.className) : 'PİYADE');
     if (c.roleText !== roleText) {
       c.roleText = roleText;
       this.el.hudRole.textContent = roleText;
@@ -872,8 +958,8 @@ export class HUD {
     this.el.crosshair.classList.toggle('aim', !!state.aiming);
     this.el.crosshair.classList.toggle('hidden', !!state.scoped || (!!y.inVeh && y.seat === 0) || !y.alive);
 
-    // Dürbün
-    this.el.scope.classList.toggle('hidden', !state.scoped);
+    // Dürbün (opacity transition çalışması için .active sınıfı kullanılır)
+    this.el.scope.classList.toggle('active', !!state.scoped);
     document.body.classList.toggle('scoped', !!state.scoped);
 
     // Minimap ve Taktik Harita
@@ -883,6 +969,7 @@ export class HUD {
       this.drawMinimap(state);
       if (this.tacticalMapOpen && this.el.tacticalMapCanvas) {
         this.drawTacticalMap(this.el.tacticalMapCanvas, state, { isRespawn: false, detailed: true });
+        this.syncMapCoordsNow();
       }
       if (state.localPos && this.el.gridRef) {
         const dirs = ['K', 'KD', 'D', 'GD', 'G', 'GB', 'B', 'KB'];
@@ -909,6 +996,7 @@ export class HUD {
       if (now - this.lastRespawnMapDraw > 85) {
         this.lastRespawnMapDraw = now;
         this.drawTacticalMap(this.el.respawnMap, state, { isRespawn: true });
+        this.syncMapCoordsNow();
       }
     }
 
@@ -941,7 +1029,7 @@ export class HUD {
         const p = state.localPos;
         const ri = state.renderInfo;
         const gpu = ri ? `\nDC ${ri.calls} | TRI ${(ri.triangles / 1000).toFixed(0)}k` : '';
-        this.el.debug.textContent = `FPS ${this.fps} | PING ${this.cb.getPing?.() ?? 0}ms | ${this.settings.quality.toUpperCase()}\nX ${p.x.toFixed(0)} Y ${p.y.toFixed(0)} Z ${p.z.toFixed(0)} (${gridSectorFor(p.x, p.z)})\nOYUNCU ${this.snapshot?.players.length ?? 0} | BÖLGE ${this.zones.filter((z) => z.owner).length}/7${gpu}`;
+        this.el.debug.textContent = `FPS ${this.fps} | PING ${this.cb.getPing?.() ?? 0}ms | ${trUpper(this.settings.quality)}\nX ${p.x.toFixed(0)} Y ${p.y.toFixed(0)} Z ${p.z.toFixed(0)} (${gridSectorFor(p.x, p.z)})\nOYUNCU ${this.snapshot?.players.length ?? 0} | BÖLGE ${this.zones.filter((z) => z.owner).length}/7${gpu}`;
       }
     }
   }
@@ -957,21 +1045,32 @@ export class HUD {
       return;
     }
     this.el.capture.classList.remove('hidden');
-    this.el.capName.textContent = zone.name.toUpperCase();
+    this.el.capName.textContent = trUpper(zone.name);
     this.el.capCounts.textContent = `${zone.red} — ${zone.blue}`;
-    let progress = zone.progress;
-    if (zone.owner === team && !zone.contested) progress = 100;
+    const originalHqTeam = zone.id === 'red_hq' ? 'red' : zone.id === 'blue_hq' ? 'blue' : null;
+    const isEnemyHq = zone.type === 'hq' && originalHqTeam && originalHqTeam !== team;
+    const ownedNonHq = this.zones.filter((z) => z.owner === team && z.type !== 'hq').length;
+    const minZones = MATCH.hqCaptureMinZones || 3;
+    const hqLocked = isEnemyHq && zone.owner !== team && ownedNonHq < minZones;
+    const hasProgress = zone.progress > 0;
+    const progress = (zone.owner === team && !zone.contested && !hasProgress) ? 100 : zone.progress;
     this.el.capFill.style.width = `${clamp(progress, 0, 100)}%`;
-    const capColor = zone.capturingTeam ? TEAMS[zone.capturingTeam].css : TEAMS[team].css;
+    const capColor = hqLocked
+      ? '#f0b24a'
+      : (zone.capturingTeam ? TEAMS[zone.capturingTeam].css : TEAMS[team].css);
     this.el.capFill.style.background = capColor;
-    if (inVehicle && zone.owner !== team) {
-      this.el.capNote.textContent = 'BÖLGE İÇİN ARAÇTAN İN';
+    if (hqLocked) {
+      this.el.capNote.textContent = `KOMUTA KİLİTLİ (EN AZ ${minZones} BÖLGE GEREKLİ)`;
+    } else if (inVehicle) {
+      this.el.capNote.textContent = 'ELE GEÇİRMEK İÇİN ARAÇTAN İN [E]';
     } else if (zone.contested) {
       this.el.capNote.textContent = 'BÖLGE İÇİN ÇATIŞMA (İLERLEME DURDU)';
+    } else if (zone.owner === team && hasProgress) {
+      this.el.capNote.textContent = 'BÖLGE KURTARILIYOR (GERİ ÇEKİLME)';
     } else if (zone.owner === team) {
       this.el.capNote.textContent = 'BÖLGE KONTROLÜNÜZDE';
     } else if (zone.owner) {
-      this.el.capNote.textContent = `${TEAMS[zone.owner].name.toUpperCase()} TARAFINDAN TUTULUYOR`;
+      this.el.capNote.textContent = `${trUpper(TEAMS[zone.owner].name)} TARAFINDAN TUTULUYOR`;
     } else {
       this.el.capNote.textContent = 'BÖLGEYİ ELE GEÇİR';
     }
@@ -1304,7 +1403,7 @@ export class HUD {
       }
 
       // Üs ismi için okunaklı koyu etiket kutusu (pill) — yakın komşu üslerde çakışmaması için alt/üst hizalama + 2B çakışma çözümü
-      const label = z.name.toUpperCase();
+      const label = trUpper(z.name);
       g.font = detailed ? 'bold 9.5px Segoe UI, sans-serif' : 'bold 8px Segoe UI, sans-serif';
       const tw = g.measureText(label).width;
       const padX = detailed ? 5 : 4;
@@ -1437,6 +1536,7 @@ export class HUD {
     this.deathAt = Date.now();
     this.respawnAt = respawnAt;
     this.deployEnabled = false;
+    this._hoveringRm = false;
     this.el.deploy.disabled = true;
     this.toggleTacticalMap(false);
     this.el.deathInfo.textContent = info || 'Haritadan takımının kontrolündeki yanıp sönen bir bölge seç.';
@@ -1444,16 +1544,20 @@ export class HUD {
     const chosen = this.pickDefaultSpawnZone();
     if (chosen) this.updateRespawnZoneBanner(chosen, this.localTeam || 'red');
     this.el.respawn.classList.remove('hidden');
+    this._cache.rmCoordsText = '';
+    this.syncOverlayState();
+    this.syncMapCoordsNow();
     this.drawTacticalMap(this.el.respawnMap, null, { isRespawn: true });
   }
 
   hideRespawn() {
     this.el.respawn.classList.add('hidden');
+    this.syncOverlayState();
   }
 
   showResults(msg) {
     this.toggleTacticalMap(false);
-    const title = msg.winner ? `${TEAMS[msg.winner].name.toUpperCase()} KAZANDI` : 'BERABERE';
+    const title = msg.winner ? `${trUpper(TEAMS[msg.winner].name)} KAZANDI` : 'BERABERE';
     this.el.resultTitle.textContent = title;
     this.el.resultTitle.className = msg.winner || 'draw';
     this.el.resultRed.textContent = msg.scores.red;
@@ -1472,19 +1576,23 @@ export class HUD {
     this.el.resetTimer.textContent = Math.ceil(msg.resetIn || 0);
     this.el.results.classList.remove('hidden');
     this.el.respawn.classList.add('hidden');
+    this.syncOverlayState();
   }
 
   hideResults() {
     this.el.results.classList.add('hidden');
+    this.syncOverlayState();
   }
 
   showPause() {
     if (this.menuVisible || this.tacticalMapOpen || this.settingsOpen) return;
     this.el.pause.classList.remove('hidden');
+    this.syncOverlayState();
   }
 
   hidePause() {
     this.el.pause.classList.add('hidden');
+    this.syncOverlayState();
   }
 
   addKill(msg) {
@@ -1563,7 +1671,7 @@ export class HUD {
       const list = this.snapshot.players
         .filter((p) => p.team === team)
         .sort((a, b) => b.score - a.score || b.kills - a.kills);
-      const rows = [`<div class="sb-team-title"><span>${TEAMS[team].name.toUpperCase()}</span><span>${list.length} OYUNCU</span></div>`];
+      const rows = [`<div class="sb-team-title"><span>${trUpper(TEAMS[team].name)}</span><span>${list.length} OYUNCU</span></div>`];
       for (const p of list) {
         rows.push(`<div class="sb-row ${p.id === this.localId ? 'me' : ''}"><span class="nm"><i></i>${p.name}${p.bot ? '<em>BOT</em>' : ''}</span><span>${p.score}</span><span>${p.kills}</span><span>${p.deaths}</span><span>${p.captures || 0}</span></div>`);
       }
@@ -1588,6 +1696,7 @@ export class HUD {
     this.chatOpen = true;
     this.setChatScope(scope);
     this.el.chatBox.classList.remove('hidden');
+    this.syncOverlayState();
     this.el.chatInput.value = '';
     this.cb.onChatOpen?.();
     setTimeout(() => this.el.chatInput.focus(), 10);
@@ -1596,6 +1705,7 @@ export class HUD {
   closeChat() {
     this.chatOpen = false;
     this.el.chatBox.classList.add('hidden');
+    this.syncOverlayState();
     this.el.chatInput.blur();
     this.cb.onChatClosed?.();
   }

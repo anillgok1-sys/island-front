@@ -2,7 +2,7 @@
 // uzak hedeflere scooter/tekne ile gider, düşük canlıyken geri çekilir.
 import { WORLD, VEHICLES, MATCH, dist2d, clamp } from '../shared/config.js';
 import {
-  ZONES, heightAt, terrainHeightAt, lineOfSight, queryObstacles, OBSTACLE_HASH, resolveObstacleCollisions, isBlocked,
+  ZONES, heightAt, terrainHeightAt, lineOfSight, queryObstacles, OBSTACLE_HASH, resolveObstacleCollisions, resolveDockCollision, isBlocked,
 } from '../shared/map.js';
 import { weaponFor, createLoadout } from '../shared/weapons.js';
 
@@ -108,6 +108,7 @@ export function resetBot(p) {
   p.transportCooldownUntil = 0;
   p.retreatUntil = 0;
   p.retreatCooldownUntil = 0;
+  p.lowHpRetreated = false;
   p.driveStuckCount = 0;
   p.driveCheckAt = undefined;
   p.driveRefX = undefined;
@@ -185,6 +186,7 @@ export function createBotPlayer(game, team) {
     transportCooldownUntil: 0,
     retreatUntil: 0,
     retreatCooldownUntil: 0,
+    lowHpRetreated: false,
     driveStuckCount: 0,
     driveCheckAt: undefined,
     strafeDir: 1,
@@ -339,15 +341,29 @@ function chooseObjective(game, bot, now) {
 
 // --- Düşman tespiti (hedef kilidi) ----------------------------------------
 
+const BOT_FOV_COS = Math.cos((75 * Math.PI) / 180); // 150° ön görüş konisi
+const BOT_CLOSE_AWARE = 22;
+
+function botSightRange(bot) {
+  return bot.weapon === 'sniper' ? 240 : 120;
+}
+
 function findEnemy(game, bot) {
   let best = null;
-  let bestDist = 120;
+  let bestDist = botSightRange(bot);
   const eye = game.eyePos(bot);
+  const fwdX = -Math.sin(bot.yaw);
+  const fwdZ = -Math.cos(bot.yaw);
   for (const other of game.players.values()) {
     if (!other.alive || other.team === bot.team || other.id === bot.id) continue;
     if (Date.now() < other.spawnProtectUntil) continue;
     const d = dist2d(bot.x, bot.z, other.x, other.z);
     if (d >= bestDist) continue;
+    if (d > BOT_CLOSE_AWARE) {
+      const invD = 1 / (d || 1);
+      const dot = fwdX * (other.x - bot.x) * invD + fwdZ * (other.z - bot.z) * invD;
+      if (dot < BOT_FOV_COS) continue;
+    }
     if (!lineOfSight(eye.x, eye.y, eye.z, other.x, other.y + 1.1, other.z, d + 4)) continue;
     bestDist = d;
     best = other;
@@ -364,7 +380,7 @@ function updateEnemy(game, bot, now) {
     bot.targetLockUntil = 0;
   }
   if (cur && cur.alive && cur.id === bot.enemyId && now < bot.targetLockUntil) {
-    if (dist2d(bot.x, bot.z, cur.x, cur.z) <= 120) return;
+    if (dist2d(bot.x, bot.z, cur.x, cur.z) <= botSightRange(bot)) return;
   }
   bot.enemyId = null;
   bot.targetLockUntil = 0;
@@ -399,11 +415,11 @@ function steerAroundObstacles(bot, dx, dz) {
 
 function tryMove(game, bot, dx, dz, speed, dt, opts) {
   const allowWater = !!(opts && opts.allowWater);
-  const minAhead = allowWater ? -2.4 : 0.85;
+  const minAhead = allowWater ? -4.5 : 0.85;
   const step = speed * dt;
   let dir = steerAroundObstacles(bot, dx, dz);
 
-  // Suya girmeden yön değiştir (tekneye binerken sığ suya girmeye izin var).
+  // Suya girmeden yön değiştir (tekneye binerken derin kıyı suyuna girmeye izin var).
   const check = (vx, vz) => heightAt(bot.x + vx * 4.5, bot.z + vz * 4.5) > minAhead;
   if (!check(dir.x, dir.z)) {
     let found = false;
@@ -430,7 +446,7 @@ function tryMove(game, bot, dx, dz, speed, dt, opts) {
   nz = col.z;
 
   const ground = heightAt(nx, nz);
-  if (ground < (allowWater ? -2.4 : 0.65)) {
+  if (ground < (allowWater ? -4.5 : 0.65)) {
     bot.vx = 0;
     bot.vz = 0;
     return false;
@@ -480,7 +496,15 @@ function nearestFreeVehicle(game, bot, type, maxDist) {
   let bestD = maxDist;
   for (const v of game.vehicles) {
     if (v.type !== type || v.personal) continue;
-    if (v.driver || v.passenger || v.passenger2) continue;
+    if (type === 'boat') {
+      if (v.driver && v.passenger && v.passenger2) continue;
+      if (v.driver) {
+        const driver = game.players.get(v.driver);
+        if (driver && driver.team !== bot.team) continue;
+      }
+    } else if (v.driver || v.passenger || v.passenger2) {
+      continue;
+    }
     const d = dist2d(bot.x, bot.z, v.x, v.z);
     if (d < bestD) {
       bestD = d;
@@ -533,6 +557,7 @@ function headingClear(v, isBoat, hx, hz) {
     if (Math.abs(x) > 760 || Math.abs(z) > 760) return false;
     if (isBoat) {
       if (terrainHeightAt(x, z) > -0.8) return false;
+      if (resolveDockCollision(x, z, cfg.radius * 0.7).hit) return false;
     } else {
       if (heightAt(x, z) < 0.45) return false;
       const col = resolveObstacleCollisions(x, z, cfg.radius * 0.7);
@@ -631,6 +656,13 @@ function botDrive(game, bot, now, dt) {
       nx = v.x;
       nz = v.z;
       v.speed *= 0.25;
+    } else {
+      const dockCol = resolveDockCollision(nx, nz, cfg.radius * 0.7);
+      if (dockCol.hit) {
+        nx = dockCol.x;
+        nz = dockCol.z;
+        v.speed *= 0.35;
+      }
     }
   } else {
     if (heightAt(nx, nz) < 0.45) {
@@ -877,9 +909,14 @@ function botWalkObjective(game, bot, weapon, now, dt) {
 
   if (bot.transport && bot.transport.phase === 'toVeh') {
     const v = game.vehicle(bot.transport.vid);
-    // Ulaşılamayan araca (ör. derin sudaki tekne) sonsuz yaklaşma döngüsünü kes.
+    // Ulaşılamayan araca sonsuz yaklaşma döngüsünü kes; teknede boş yolcu koltuğuna binilebilir.
     const approachTimedOut = now - (bot.transport.phaseAt || now) > 20000;
-    if (approachTimedOut || !v || v.type !== bot.transport.kind || v.driver || v.passenger || v.passenger2) {
+    const isBoatApproach = bot.transport.kind === 'boat';
+    const enemyDriver = v && v.driver ? game.players.get(v.driver) : null;
+    const full = !v || (isBoatApproach
+      ? !!(v.driver && v.passenger && v.passenger2) || (enemyDriver && enemyDriver.team !== bot.team)
+      : !!(v.driver || v.passenger || v.passenger2));
+    if (approachTimedOut || !v || v.type !== bot.transport.kind || full) {
       bot.transport = null;
       bot.transportCooldownUntil = now + 4000;
     } else {
@@ -888,18 +925,22 @@ function botWalkObjective(game, bot, weapon, now, dt) {
       if (dv <= enterDist && bot.alive) {
         game.onEnter(bot, { vid: v.id });
         if (bot.inVehicle === v.id) {
-          bot.transport.phase = 'drive';
-          bot.transport.until = now + 110000;
-          bot.driveCheckAt = now + 1600;
-          bot.driveRefX = v.x;
-          bot.driveRefZ = v.z;
-          bot.driveStuckCount = 0;
-          if (bot.telemetry) bot.telemetry.vehicleRides++;
-          // Scooter hedeflerini silme (aksi halde botDrive bir sonraki tick'te !bot.goal görüp 60ms içinde indirir).
-          if (v.type === 'boat') {
-            bot.goal = null;
-            bot.objectiveUntil = 0;
+          if (v.driver === bot.id) {
+            bot.transport.phase = 'drive';
+            bot.transport.until = now + 110000;
+            bot.driveCheckAt = now + 1600;
+            bot.driveRefX = v.x;
+            bot.driveRefZ = v.z;
+            bot.driveStuckCount = 0;
+            if (v.type === 'boat') {
+              bot.goal = null;
+              bot.objectiveUntil = 0;
+            }
+          } else {
+            bot.transport.phase = 'ride';
+            bot.transport.until = now + 90000;
           }
+          if (bot.telemetry) bot.telemetry.vehicleRides++;
           return;
         }
         bot.transport = null;
@@ -907,7 +948,7 @@ function botWalkObjective(game, bot, weapon, now, dt) {
       } else {
         goal = { x: v.x, z: v.z };
         transportApproach = true;
-        // Sığ suya girip tekneye binmeye izin ver (kıyıya yakın botlar için).
+        // Sığ/orta derin suya girip tekneye binmeye izin ver (kıyıya yakın botlar için).
         allowWater = v.type === 'boat' && dv < 60;
       }
     }
@@ -957,12 +998,42 @@ function botWalkObjective(game, bot, weapon, now, dt) {
   }
 
   if (!moved) {
-    if (now > bot.detourUntil) {
-      bot.detourUntil = now + 1200 + Math.random() * 1200;
-      bot.detourAngle = Math.atan2(dz, dx) + (Math.random() < 0.5 ? 1 : -1) * (1.2 + Math.random());
-    }
+    bot.detourUntil = now + 900 + Math.random() * 900;
+    bot.detourAngle = Math.atan2(goal.z - bot.z, goal.x - bot.x)
+      + (Math.random() < 0.5 ? 1 : -1) * (0.9 + Math.random() * 1.6);
   } else if (now >= bot.detourUntil) {
     bot.detourUntil = 0;
+  }
+}
+
+function botPassengerTick(game, bot, v, now) {
+  const def = zoneDef(bot.goalZone);
+  const water = def ? waterPointForZone(def) : null;
+  if (!def || (water && dist2d(v.x, v.z, water.x, water.z) < 28)
+    || dist2d(v.x, v.z, def.x, def.z) < 42
+    || (bot.transport && bot.transport.until && now > bot.transport.until)) {
+    exitBotVehicle(game, bot, now);
+    return;
+  }
+  const weapon = weaponFor(bot.weapon);
+  if (now >= bot.nextThink) {
+    bot.nextThink = now + 260 + Math.random() * 160;
+    updateEnemy(game, bot, now);
+  }
+  const enemy = bot.enemyId ? game.players.get(bot.enemyId) : null;
+  if (!enemy || !enemy.alive || Date.now() < enemy.spawnProtectUntil) return;
+  const d = dist2d(bot.x, bot.z, enemy.x, enemy.z);
+  const eye = game.eyePos(bot);
+  if (d >= botSightRange(bot) || !lineOfSight(eye.x, eye.y, eye.z, enemy.x, enemy.y + 1.05, enemy.z, d + 4)) return;
+  const { dir } = aimDir(game, bot, enemy, weapon, 0.008);
+  bot.aim = true;
+  if (!weapon.melee && bot.ammo <= 0) {
+    if (bot.reserve > 0 && !bot.reloadingUntil) game.startReload(bot);
+    return;
+  }
+  if (!bot.reloadingUntil && now >= bot.reactionUntil && now >= bot.nextShotAt) {
+    game.fireWeapon(bot, dir);
+    bot.nextShotAt = now + Math.max((60 / weapon.rpm) * 1000 * 1.25, 220);
   }
 }
 
@@ -973,9 +1044,18 @@ export function botTick(game, bot, now, dt) {
     if (now >= bot.respawnAt) game.respawnPlayer(bot, bot.roleWeapon || bot.weapon);
     return;
   }
-  if (bot.transport && bot.transport.phase === 'drive' && !bot.inVehicle) bot.transport = null;
+  if (bot.hp > LOW_HEALTH) bot.lowHpRetreated = false;
+  if (bot.transport && (bot.transport.phase === 'drive' || bot.transport.phase === 'ride') && !bot.inVehicle) {
+    bot.transport = null;
+  }
   if (bot.inVehicle) {
-    botDrive(game, bot, now, dt);
+    const v = game.vehicle(bot.inVehicle);
+    if (v && v.driver === bot.id) botDrive(game, bot, now, dt);
+    else if (v) botPassengerTick(game, bot, v, now);
+    else {
+      bot.transport = null;
+      game.onExit(bot);
+    }
     return;
   }
 
@@ -1002,12 +1082,13 @@ export function botTick(game, bot, now, dt) {
     maybeStartTransport(game, bot, now);
   }
 
-  // Düşük can veya mermi tükenmesi geri çekilmeyi tetikler.
-  const hpLow = bot.hp <= LOW_HEALTH;
+  // Düşük can (her can döngüsünde en fazla 1 kez) veya mermi tükenmesi geri çekilmeyi tetikler.
+  const hpLow = bot.hp <= LOW_HEALTH && !bot.lowHpRetreated;
   const dry = !weapon.melee && bot.ammo <= 0 && bot.reserve <= 0;
   if ((hpLow || dry) && now >= (bot.retreatCooldownUntil || 0) && now >= (bot.retreatUntil || 0)) {
+    if (hpLow) bot.lowHpRetreated = true;
     bot.retreatUntil = now + 4500 + Math.random() * 2500;
-    bot.retreatCooldownUntil = bot.retreatUntil + 5000;
+    bot.retreatCooldownUntil = bot.retreatUntil + 14000;
     if (bot.telemetry) bot.telemetry.retreats++;
     bot.enemyId = null;
     bot.targetLockUntil = 0;
@@ -1020,7 +1101,7 @@ export function botTick(game, bot, now, dt) {
   if (enemy && enemy.alive) {
     const d = dist2d(bot.x, bot.z, enemy.x, enemy.z);
     const eye = game.eyePos(bot);
-    if (d < 120 && lineOfSight(eye.x, eye.y, eye.z, enemy.x, enemy.y + 1.05, enemy.z, d + 4)) {
+    if (d < botSightRange(bot) && lineOfSight(eye.x, eye.y, eye.z, enemy.x, enemy.y + 1.05, enemy.z, d + 4)) {
       enemyVisible = true;
       bot.enemySeenAt = now;
     } else if (now >= bot.targetLockUntil || now - (bot.enemySeenAt || 0) > 1500) {

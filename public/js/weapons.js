@@ -68,11 +68,12 @@ function buildShotgun() {
   part(0.095, 0.07, 0.3, 0, -0.02, 0.16, GUN_MAT.wood, g);
   part(0.1, 0.11, 0.18, 0, -0.01, -0.3, GUN_MAT.tan, g);
   part(0.03, 0.02, 0.3, 0, 0.1, -0.3, GUN_MAT.dark, g);
+  part(0.014, 0.016, 0.02, 0, 0.115, -0.44, GUN_MAT.accent, g);
   addHands(g, 0.08, -0.42);
   const muzzle = new THREE.Object3D();
   muzzle.position.set(0, 0.045, -0.88);
   g.add(muzzle);
-  return { group: g, muzzle, hip: new THREE.Vector3(0.22, -0.21, -0.54), ads: new THREE.Vector3(0.0, -0.11, -0.42) };
+  return { group: g, muzzle, hip: new THREE.Vector3(0.22, -0.21, -0.54), ads: new THREE.Vector3(0.0, -0.058, -0.42) };
 }
 
 function buildSniper() {
@@ -125,11 +126,11 @@ function buildKnife() {
   // Oluk (blood groove) ve sırt tırtıkları
   part(0.03, 0.022, 0.36, 0, 0.15, -0.21, GUN_MAT.dark, g, [0.35, 0, 0]);
   part(0.018, 0.05, 0.16, 0, 0.22, -0.52, GUN_MAT.blade, g, [0.52, 0, 0]);
-  // Sağ el bıçak kabzasında, sol el taktik savunma pozunda
+  // Sağ el bıçak kabzasında, sol el bilek ekleminden kola kesintisiz bağlı taktik savunma pozunda
   part(0.11, 0.13, 0.15, 0.01, -0.1, 0.05, GUN_MAT.glove, g, [0.35, 0, 0.05]);
   part(0.13, 0.13, 0.36, 0.04, -0.18, 0.26, GUN_MAT.sleeve, g, [0.25, 0, 0.05]);
-  part(0.1, 0.1, 0.15, -0.24, -0.16, -0.05, GUN_MAT.glove, g, [0.15, 0.3, -0.1]);
-  part(0.12, 0.12, 0.32, -0.28, -0.22, 0.16, GUN_MAT.sleeve, g, [0.2, 0.25, -0.1]);
+  part(0.105, 0.105, 0.16, -0.24, -0.15, -0.05, GUN_MAT.glove, g, [0.18, -0.24, -0.06]);
+  part(0.125, 0.125, 0.36, -0.295, -0.19, 0.17, GUN_MAT.sleeve, g, [0.18, -0.24, -0.06]);
   const muzzle = new THREE.Object3D();
   muzzle.position.set(0, 0.22, -0.55);
   g.add(muzzle);
@@ -197,6 +198,7 @@ export class WeaponSystem {
     }));
     this.flash.scale.set(0.55, 0.55, 1);
     this.flash.visible = false;
+    this.flash.renderOrder = 4;
     this.scene.add(this.flash);
     this.flashLife = 0;
 
@@ -213,6 +215,7 @@ export class WeaponSystem {
       const line = new THREE.Line(geo, mat);
       line.visible = false;
       line.frustumCulled = false;
+      line.renderOrder = 4;
       this.scene.add(line);
       this.tracers.push({ line, life: 0, max: 0.12 });
     }
@@ -230,6 +233,7 @@ export class WeaponSystem {
       size: 0.16, vertexColors: true, transparent: true, opacity: 0.9, depthWrite: false,
     }));
     this.particlePoints.frustumCulled = false;
+    this.particlePoints.renderOrder = 4;
     this.scene.add(this.particlePoints);
   }
 
