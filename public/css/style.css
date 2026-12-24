@@ -134,8 +134,8 @@ body {
 /* ================= MENÜ ================= */
 
 #menu {
-  padding: 28px 42px 18px;
-  overflow: hidden;
+  padding: 24px 42px 18px;
+  overflow-y: auto;
 }
 
 .menu-top {
@@ -1282,7 +1282,7 @@ body {
 .vehicle-prompt {
   position: absolute;
   left: 50%;
-  bottom: 164px;
+  bottom: 194px;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
@@ -1761,7 +1761,7 @@ body {
 .toast {
   position: fixed;
   left: 50%;
-  top: 96px;
+  top: 174px;
   transform: translateX(-50%) translateY(-8px);
   padding: 9px 18px;
   background: rgba(7, 12, 15, 0.9);
@@ -1780,16 +1780,21 @@ body {
 
 .debug {
   position: fixed;
-  left: 10px;
-  top: 10px;
+  left: 14px;
+  top: 118px;
   z-index: 90;
   font-family: var(--mono);
   font-size: 9px;
   color: #9fe7a9;
-  background: rgba(0, 0, 0, 0.6);
+  background: rgba(0, 0, 0, 0.72);
+  border: 1px solid rgba(159, 231, 169, 0.25);
   padding: 6px 9px;
   white-space: pre;
   pointer-events: none;
+}
+
+body.instructions-hidden .debug {
+  top: 14px;
 }
 
 /* ================= REDCOATS.IO EKLENTİLERİ: HOTBAR, HARİTA, AYARLAR ================= */
@@ -2162,6 +2167,20 @@ body.q-lowest .server-card {
   .menu-left h2 { font-size: 48px; }
   .feature-row { gap: 22px; }
   .lead { font-size: 12.5px; }
+}
+
+@media (max-height: 760px) {
+  #menu { padding: 14px 28px 12px; }
+  .menu-main { padding: 10px 0; gap: 24px; }
+  .join-panel { padding: 18px 20px; }
+  .feature-row { margin-top: 16px; padding: 12px 0; }
+  .menu-footer { padding-top: 8px; }
+}
+
+@media (max-width: 960px) {
+  .minimap-wrap { transform: scale(0.84); transform-origin: bottom right; }
+  .bottom-left { width: 220px; }
+  .bottom-right { left: 250px; min-width: 195px; }
 }
 
 @media (max-width: 860px) {

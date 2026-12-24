@@ -271,6 +271,7 @@ export class HUD {
     if (this.el.topLeftInstructions) {
       this.el.topLeftInstructions.classList.toggle('hidden', !!s.hideInstructions);
     }
+    document.body.classList.toggle('instructions-hidden', !!s.hideInstructions);
     if (this.el.feed) {
       this.el.feed.classList.toggle('hidden', !s.chatEnabled);
     }
@@ -1221,6 +1222,7 @@ export class HUD {
 
     // Ele Geçirilmesi Gereken Üsler (Yüksek Kontrastlı Askeri Karargah Halkaları ve Koyu Etiket Kutuları)
     const pulse = 0.5 + 0.5 * Math.sin(now * 0.008);
+    const placedLabels = [];
     for (const z of this.zones) {
       const x = toX(z.x);
       const y = toY(z.z);
@@ -1284,24 +1286,33 @@ export class HUD {
         g.fillText(iconChar, x, y + 0.5);
       }
 
-      // Üs ismi için okunaklı koyu etiket kutusu (pill) — yakın komşu üslerde çakışmaması için alt/üst hizalama
+      // Üs ismi için okunaklı koyu etiket kutusu (pill) — yakın komşu üslerde çakışmaması için alt/üst hizalama + 2B çakışma çözümü
       const label = z.name.toUpperCase();
       g.font = detailed ? 'bold 9.5px Segoe UI, sans-serif' : 'bold 8px Segoe UI, sans-serif';
       const tw = g.measureText(label).width;
       const padX = detailed ? 5 : 4;
+      const boxW = tw + padX * 2;
       const boxH = detailed ? 13.5 : 11.5;
-      const labelBelow = z.id === 'hill' || z.id === 'harbor' || z.id === 'red_hq';
-      const boxY = labelBelow ? (y + r + 3) : (y - r - boxH - 3);
-      const boxX = clamp(x - tw / 2 - padX, 3, size - tw - padX * 2 - 3);
+      const labelBelow = z.id === 'hill' || z.id === 'harbor' || z.id === 'red_hq' || z.id === 'farm' || z.id === 'village';
+      let boxY = labelBelow ? (y + r + 3) : (y - r - boxH - 3);
+      const boxX = clamp(x - boxW / 2, 3, size - boxW - 3);
+      for (let tries = 0; tries < 4; tries++) {
+        const hit = placedLabels.find((b) =>
+          boxX < b.x + b.w + 2 && boxX + boxW + 2 > b.x && boxY < b.y + b.h + 2 && boxY + boxH + 2 > b.y);
+        if (!hit) break;
+        boxY = labelBelow ? (hit.y + hit.h + 2) : (hit.y - boxH - 2);
+      }
+      boxY = clamp(boxY, 3, size - boxH - 3);
+      placedLabels.push({ x: boxX, y: boxY, w: boxW, h: boxH });
       g.fillStyle = 'rgba(5, 10, 14, 0.92)';
-      g.fillRect(boxX, boxY, tw + padX * 2, boxH);
+      g.fillRect(boxX, boxY, boxW, boxH);
       g.strokeStyle = isSelected ? '#f0b24a' : teamColor;
       g.lineWidth = 1.2;
-      g.strokeRect(boxX, boxY, tw + padX * 2, boxH);
+      g.strokeRect(boxX, boxY, boxW, boxH);
       g.fillStyle = isSelected ? '#f0b24a' : '#ffffff';
       g.textAlign = 'center';
       g.textBaseline = 'middle';
-      g.fillText(label, boxX + tw / 2 + padX, boxY + boxH / 2 + 0.5);
+      g.fillText(label, boxX + boxW / 2, boxY + boxH / 2 + 0.5);
     }
 
     // Oyuncular (Dostlar her zaman, düşmanlar görüş/ateş/bölge mesafesindeyse)

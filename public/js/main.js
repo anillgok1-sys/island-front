@@ -13,7 +13,7 @@ import { VehicleSystem } from './vehicles.js';
 import { WeaponSystem } from './weapons.js';
 import { HUD } from './hud.js';
 import { Net } from './net.js';
-import { SSRLitePass, markReflective, unmarkReflective } from './ssr-lite.js';
+import { SSRLitePass } from './ssr-lite.js';
 import { Input } from './input.js';
 import { AudioSystem } from './audio.js';
 
@@ -95,7 +95,6 @@ export class Game {
     this.vehicles = new VehicleSystem(this.scene, this.net, this.audio);
     this.weapons = new WeaponSystem(this.scene, this.camera, this.audio);
     this.weapons.root.visible = false;
-    markReflective(this.weapons.root);
     // Dokunmatik cihaz tespiti: sanal joystick/butonlar ve fallback bakış.
     const touchCapable = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
       || ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
@@ -312,7 +311,7 @@ export class Game {
         height: h,
         opacity: 0.55,
         maxDistance: 70,
-        thickness: 0.03,
+        thickness: 0.55,
       });
       ssr.gtaoPass = gtao;
       composer.addPass(ssr);
@@ -424,10 +423,12 @@ export class Game {
     });
     document.addEventListener('keydown', (e) => {
       if (!this.joined || this.hud.chatOpen || this.hud.menuVisible) return;
-      if (e.code === 'KeyM' && !e.repeat && this.hud.tacticalMapOpen) {
-        // Harita açıkken oyun kontrolü devre dışı olduğundan kapatma burada ele alınır.
+      if (e.code === 'KeyM' && !e.repeat && !this.hud.settingsOpen
+        && this.hud.el.respawn.classList.contains('hidden')
+        && this.hud.el.results.classList.contains('hidden')) {
+        // Tek kaynaklı M harita aç/kapa (keydown + handleActions çift tetiklemesini önler).
         e.preventDefault();
-        this.hud.toggleTacticalMap(false);
+        this.hud.toggleTacticalMap();
         return;
       }
       if (e.code === 'Escape' && this.hud.tacticalMapOpen) {
@@ -447,9 +448,6 @@ export class Game {
     window.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       if (this.hud?.showToast) this.hud.showToast('Grafik bağlamı kayboldu; sayfayı yenileyin.', true);
-    });
-    document.addEventListener('pointerdown', (e) => {
-      if (this.input.touchMode && e.target === this.canvas) this.tryLock();
     });
     this.input.onLockChange((locked) => {
       if (locked) {
@@ -518,8 +516,6 @@ export class Game {
     this.net.on('joined', (m) => this.onJoined(m));
     this.net.on('left', (m) => this.onLeft(m));
     this.net.on('chat', (m) => this.hud.addChat(m.from, m.text, m.team, m.scope));
-    this.net.on('reloadAnim', (m) => { this.characters?.triggerReload?.(m.id, m.duration); });
-    this.net.on('respawn', (m) => { if (m.player) this.characters?.triggerSpawn?.(m.player.id); });
     this.net.on('reconnecting', (m) => this.onReconnecting(m));
     this.net.on('reconnected', () => this.onReconnected());
     this.net.on('disconnected', () => this.onDisconnected());
@@ -528,6 +524,8 @@ export class Game {
   onReconnecting(m) {
     if (!this.joined) return;
     this.reconnecting = true;
+    this.simFire = false;
+    this.simJump = false;
     this.input.reset();
     this.hud.showToast(`Bağlantı koptu; yeniden bağlanılıyor (${m.attempt}/${m.max})...`, true);
     const banner = document.getElementById('reconnectBanner');
@@ -760,6 +758,8 @@ export class Game {
     this.recoilPitch = 0;
     this.recoilYaw = 0;
     this.fireCooldown = 0;
+    this.simFire = false;
+    this.simJump = false;
     this.weapons.reloadUntil = 0;
     this.inVehicle = null;
     this.seat = null;
@@ -871,6 +871,8 @@ export class Game {
     this.vehiclePrompt = null;
     this.weapons.reloadUntil = 0;
     this.fireCooldown = 0;
+    this.simFire = false;
+    this.simJump = false;
     if (this.hud.chatOpen) {
       this.hud.chatOpen = false;
       this.hud.el.chatBox.classList.add('hidden');
@@ -1144,6 +1146,8 @@ export class Game {
     this.vehicles.clearControlled();
     this.characters.clear();
     this.input.enabled = false;
+    this.simFire = false;
+    this.simJump = false;
     this.input.reset();
     this.input.unlock();
     this.weapons.root.visible = false;
@@ -1167,6 +1171,8 @@ export class Game {
     this.vehicles.clearControlled();
     this.characters.clear();
     this.input.enabled = false;
+    this.simFire = false;
+    this.simJump = false;
     this.input.reset();
     this.input.unlock();
     this.weapons.root.visible = false;
@@ -1269,10 +1275,6 @@ export class Game {
       this.hud.showToast(muted ? 'Ses kapatıldı (N)' : 'Ses açıldı (N)');
     }
     if (this.input.pressed('F3')) this.hud.toggleDebug();
-    if (this.input.pressed('KeyM')) {
-      this.hud.toggleTacticalMap();
-      return;
-    }
     if (!this.alive || this.matchOver) return;
 
     if (this.input.pressed('KeyV')) {
@@ -1786,8 +1788,8 @@ export class Game {
     // Artığı taşı: sabit 20 Hz gönderim (30/144 FPS'te hız düşmesin).
     this.inputAcc = Math.min(this.inputAcc - 0.05, 0.05);
     const speed = Math.hypot(this.velocity.x, this.velocity.z);
-    const aimSettled = this.aiming && !this.sprinting
-      && this.aimHeld >= (PLAYER.aimSettle ?? 0.18);
+    // Ham nişan durumunu gönder: sunucu aimSettle süresini tek kaynak olarak tutar (çift bekleme yok).
+    const rawAim = !!(this.aiming && !this.sprinting && !this.swimming);
     this.net.send({
       t: 'input',
       x: this.localPos.x,
@@ -1801,7 +1803,7 @@ export class Game {
       moving: this.moving || speed > 0.6,
       sprint: this.sprinting,
       crouch: this.crouching,
-      aim: aimSettled,
+      aim: rawAim,
     });
   }
 
@@ -1934,6 +1936,8 @@ export class Game {
       this.moving = false;
       this.sprinting = false;
       this.crouching = false;
+      this.simFire = false;
+      this.simJump = false;
     }
 
     // Sabit adımlı (60 Hz) simülasyon: kare hızından bağımsız fizik; kare

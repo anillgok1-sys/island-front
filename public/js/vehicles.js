@@ -229,7 +229,10 @@ export class VehicleSystem {
       steerSmooth: 0,
     };
     model.seatAnchor = (seat = 0) => seatAnchorLocal(model.type, seat);
-    markReflective(group);
+    // Yalnızca opak metal araç parçaları SSR maskesine girer (lastik, koltuk, ahşap ve şeffaf cam değil).
+    group.traverse((o) => {
+      if (o.isMesh && o.material === MAT.metal) markReflective(o);
+    });
     this.models.set(v.id, model);
     return model;
   }

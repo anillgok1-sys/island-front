@@ -3,6 +3,7 @@ import * as THREE from '/vendor/three.module.js';
 import { weaponFor } from '/shared/weapons.js';
 import { heightAt, terrainRay, rayObstacle } from '/shared/map.js';
 import { clamp } from '/shared/config.js';
+import { markReflective } from './ssr-lite.js';
 
 const GUN_MAT = {
   metal: new THREE.MeshStandardMaterial({ color: 0x7c878e, roughness: 0.38, metalness: 0.55, flatShading: true, emissive: 0x20272b, emissiveIntensity: 0.45 }),
@@ -56,7 +57,7 @@ function buildPistol() {
   const muzzle = new THREE.Object3D();
   muzzle.position.set(0, 0.02, -0.27);
   g.add(muzzle);
-  return { group: g, muzzle, hip: new THREE.Vector3(0.3, -0.3, -0.72), ads: new THREE.Vector3(0.0, -0.12, -0.46) };
+  return { group: g, muzzle, hip: new THREE.Vector3(0.19, -0.18, -0.45), ads: new THREE.Vector3(0.0, -0.095, -0.36) };
 }
 
 function buildShotgun() {
@@ -71,7 +72,7 @@ function buildShotgun() {
   const muzzle = new THREE.Object3D();
   muzzle.position.set(0, 0.045, -0.88);
   g.add(muzzle);
-  return { group: g, muzzle, hip: new THREE.Vector3(0.34, -0.32, -0.76), ads: new THREE.Vector3(0.0, -0.13, -0.48) };
+  return { group: g, muzzle, hip: new THREE.Vector3(0.22, -0.21, -0.54), ads: new THREE.Vector3(0.0, -0.11, -0.42) };
 }
 
 function buildSniper() {
@@ -89,7 +90,7 @@ function buildSniper() {
   const muzzle = new THREE.Object3D();
   muzzle.position.set(0, 0.045, -1.14);
   g.add(muzzle);
-  return { group: g, muzzle, hip: new THREE.Vector3(0.36, -0.34, -0.8), ads: new THREE.Vector3(0.0, -0.11, -0.42) };
+  return { group: g, muzzle, hip: new THREE.Vector3(0.23, -0.21, -0.56), ads: new THREE.Vector3(0.0, -0.10, -0.38) };
 }
 
 function buildLmg() {
@@ -109,7 +110,7 @@ function buildLmg() {
   const muzzle = new THREE.Object3D();
   muzzle.position.set(0, 0.04, -1.0);
   g.add(muzzle);
-  return { group: g, muzzle, hip: new THREE.Vector3(0.32, -0.29, -0.74), ads: new THREE.Vector3(0.0, -0.14, -0.48) };
+  return { group: g, muzzle, hip: new THREE.Vector3(0.22, -0.20, -0.54), ads: new THREE.Vector3(0.0, -0.12, -0.42) };
 }
 
 function buildKnife() {
@@ -132,7 +133,7 @@ function buildKnife() {
   const muzzle = new THREE.Object3D();
   muzzle.position.set(0, 0.22, -0.55);
   g.add(muzzle);
-  return { group: g, muzzle, hip: new THREE.Vector3(0.28, -0.25, -0.58), ads: new THREE.Vector3(0.22, -0.21, -0.52) };
+  return { group: g, muzzle, hip: new THREE.Vector3(0.21, -0.19, -0.48), ads: new THREE.Vector3(0.17, -0.16, -0.44) };
 }
 
 function flashTexture() {
@@ -170,8 +171,13 @@ export class WeaponSystem {
       knife: buildKnife(),
     };
     for (const [k, m] of Object.entries(this.models)) {
-      m.group.scale.setScalar(k === 'knife' ? 0.44 : 0.41);
+      m.group.scale.setScalar(k === 'pistol' ? 0.54 : 0.48);
+      m.group.position.copy(m.hip);
       m.group.visible = false;
+      // Yalnızca metal ve çelik namlu yüzeyleri SSR maskesine girer (eldiven/ahşap değil).
+      m.group.traverse((o) => {
+        if (o.isMesh && (o.material === GUN_MAT.metal || o.material === GUN_MAT.blade)) markReflective(o);
+      });
       this.root.add(m.group);
     }
     this.current = 'pistol';

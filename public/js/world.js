@@ -1045,7 +1045,8 @@ export class World {
     this.scene.add(water);
     this.water = water;
     this.waterMat = mat;
-    markReflective(water);
+    // Su materyali şeffaf ve depthWrite:false olduğundan GTAO normal/derinlik
+    // geçişinden dışlanır; SSR maskesine eklenmez (kendi Fresnel/dalga yansıması var).
   }
 
   buildProps() {
@@ -2140,10 +2141,10 @@ export class World {
         group.add(beacon);
       }
 
-      // Yüksek Askeri Bayrak Direği (10.5m)
+      // Yüksek Askeri Bayrak Direği (10.5m) — temiz boyalı galvaniz çelik (pas dokusu uzamasın)
       const pole = new THREE.Mesh(
-        scaleGeometryUv(new THREE.CylinderGeometry(0.11, 0.16, 10.5, 10), 1, 6.5),
-        this.material(0xd0cec4, 'metal'),
+        new THREE.CylinderGeometry(0.11, 0.16, 10.5, 12),
+        this.material(0xd6d9dc, null, { metalness: 0.52, roughness: 0.36 }),
       );
       pole.position.y = 5.25;
       pole.castShadow = true;
@@ -2203,14 +2204,16 @@ export class World {
       ctx.fillText(`★ ${zone.label.toUpperCase()} ★`, 260, 94);
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
-      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
-      sprite.position.y = 13.5;
-      sprite.scale.set(12.5, 3.5, 1);
+      const spriteMat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+      const sprite = new THREE.Sprite(spriteMat);
+      sprite.position.y = 12.4;
+      sprite.scale.set(8.8, 2.45, 1);
       group.add(sprite);
 
       this.scene.add(group);
       this.zoneVisuals.set(zone.id, {
         group, ringMat, innerMat, beamMat, flagMat, padRingMat, flag, flagGeo, flagBase, beam,
+        sprite, spriteMat,
         phase: Math.random() * Math.PI * 2,
       });
       this.zoneOwners.set(zone.id, zone.team);
@@ -2323,24 +2326,35 @@ export class World {
         }
       }
     }
-    // Bayraklar dalgalansın (yalnızca kameraya yakın olanlar ve lowest mod dışındakiler).
-    if (this.quality !== 'lowest') {
-      const maxFlagDistSq = this.quality === 'low' ? 110 * 110 : 210 * 210;
-      for (const v of this.zoneVisuals.values()) {
-        const dx = v.group.position.x - camera.position.x;
-        const dz = v.group.position.z - camera.position.z;
-        if (dx * dx + dz * dz > maxFlagDistSq) continue;
-        const pos = v.flagGeo.attributes.position;
-        const phase = v.phase || 0;
-        for (let i = 0; i < pos.count; i++) {
-          const bx = v.flagBase[i * 3];
-          const by = v.flagBase[i * 3 + 1];
-          const t = (bx + 2.1) / 4.2;
-          pos.setZ(i, Math.sin(bx * 3.2 + this.time * 4.5 + by * 0.8 + phase) * 0.22 * t);
-          pos.setY(i, by + Math.sin(bx * 1.5 + this.time * 2.2 + phase * 0.6) * 0.06 * t);
-        }
-        pos.needsUpdate = true;
+    // Bayraklar dalgalansın ve üs içindeyken 3B tabela/ışık sütunu HUD'u bozmasın.
+    const maxFlagDistSq = this.quality === 'low' ? 110 * 110 : 210 * 210;
+    for (const v of this.zoneVisuals.values()) {
+      const dx = v.group.position.x - camera.position.x;
+      const dz = v.group.position.z - camera.position.z;
+      const distSq = dx * dx + dz * dz;
+      const dist = Math.sqrt(distSq);
+      // Üs içindeyken üst skor tablosu ve gökyüzünü bozan 3B tabela + konik ışığı yumuşakça gizle.
+      const fade = clamp((dist - 14) / 14, 0, 1);
+      if (v.spriteMat) {
+        v.spriteMat.opacity = fade;
+        v.sprite.visible = fade > 0.02;
       }
+      if (v.beamMat) {
+        const beamOp = 0.065 * clamp((dist - 16) / 16, 0, 1);
+        v.beamMat.opacity = beamOp;
+        v.beam.visible = beamOp > 0.002;
+      }
+      if (this.quality === 'lowest' || distSq > maxFlagDistSq) continue;
+      const pos = v.flagGeo.attributes.position;
+      const phase = v.phase || 0;
+      for (let i = 0; i < pos.count; i++) {
+        const bx = v.flagBase[i * 3];
+        const by = v.flagBase[i * 3 + 1];
+        const t = (bx + 2.1) / 4.2;
+        pos.setZ(i, Math.sin(bx * 3.2 + this.time * 4.5 + by * 0.8 + phase) * 0.22 * t);
+        pos.setY(i, by + Math.sin(bx * 1.5 + this.time * 2.2 + phase * 0.6) * 0.06 * t);
+      }
+      pos.needsUpdate = true;
     }
     // Gölge kamerası: oyunda oyuncuyu takip eder (dar, keskin alan); menüde
     // tüm adayı kapsayacak şekilde genişler. Işık yönü sabit kaldığı için
