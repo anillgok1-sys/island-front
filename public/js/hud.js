@@ -1069,7 +1069,7 @@ export class HUD {
 
     // Crosshair
     const spread = Number.isFinite(state.spread) ? state.spread : 0.01;
-    const gapPx = `${Math.round(clamp(3 + spread * 240, 3, 22))}px`;
+    const gapPx = `${Math.round(clamp(3 + spread * 240, 3, 22) * 2) / 2}px`;
     if (c.gapPx !== gapPx) {
       c.gapPx = gapPx;
       this.el.crosshair.style.setProperty('--gap', gapPx);

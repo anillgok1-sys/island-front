@@ -582,7 +582,7 @@ export class WeaponSystem {
       }
       return list[0];
     }
-    this.recoil = Math.min(1.5, this.recoil + w.recoil * 7);
+    this.recoil = Math.min(1.5, this.recoil + w.recoil * 18);
     // 3. şahıs / dürbünde gizli 1. şahıs namlusunu kullanma (kamera önünde dev beyaz top oluşmasın).
     const muzzle = this.root.visible && !this.scoped
       ? this.muzzleWorld()
@@ -1161,7 +1161,8 @@ export class WeaponSystem {
 
   update(dt, mouse, player, moving, sprint) {
     this.time += dt;
-    this.recoil = Math.max(0, this.recoil - dt * 7.5);
+    this.recoil *= Math.exp(-15 * dt);
+    if (this.recoil < 0.001) this.recoil = 0;
     this.slashAnim = Math.max(0, this.slashAnim - dt * 4.5);
 
     const model = this.models[this.current];
@@ -1179,11 +1180,11 @@ export class WeaponSystem {
     const reloadDip = this.reloadUntil ? Math.sin(reloadT * Math.PI) : 0;
     const slashWave = Math.sin(this.slashAnim * Math.PI);
 
-    model.group.position.lerp(targetPos, 1 - Math.exp(-16 * dt));
+    model.group.position.lerp(targetPos, 1 - Math.exp(-22 * dt));
     model.group.position.x += bobX + swayX - slashWave * 0.24;
-    model.group.position.y += bobY + swayY - reloadDip * 0.18 - this.recoil * 0.012 - slashWave * 0.08;
-    model.group.position.z += this.recoil * 0.045 - slashWave * 0.22;
-    model.group.rotation.x = -this.recoil * 0.16 + reloadDip * 0.5 - slashWave * 0.85;
+    model.group.position.y += bobY + swayY - reloadDip * 0.18 + this.recoil * 0.008 - slashWave * 0.08;
+    model.group.position.z += this.recoil * (ads ? 0.068 : 0.085) - slashWave * 0.22;
+    model.group.rotation.x = this.recoil * (ads ? 0.14 : 0.20) + reloadDip * 0.5 - slashWave * 0.85;
     model.group.rotation.z = reloadDip * 0.6 + (ads ? 0 : swayX * 1.2) + slashWave * 0.95;
     model.group.rotation.y = (ads ? 0 : -0.13) + slashWave * 0.7;
 

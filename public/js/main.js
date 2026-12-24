@@ -52,7 +52,7 @@ export class Game {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.0));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.35));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -126,6 +126,7 @@ export class Game {
     this.fireCooldown = 0;
     this.recoilPitch = 0;
     this.recoilYaw = 0;
+    this.crosshairKick = 0;
     this.bobPhase = 0;
     this.stepAcc = 0;
     this.slideSpeed = 0;
@@ -135,7 +136,6 @@ export class Game {
     this.aimHeld = 0;
     this.lockFallbackTimer = null;
     this.clipDistSmooth = 2.95;
-    this.simAcc = 0;
     this.simJump = false;
     this.simFire = false;
     this.fireBuffer = 0;
@@ -347,8 +347,8 @@ export class Game {
   }
 
   renderScene(dt) {
-    // Gölge haritaları kaliteye göre 2–4 karede bir yenilenir; en düşük kalitede kapalıdır.
-    const shadowStep = this.quality === 'ultra' ? 2 : this.quality === 'low' ? 4 : 3;
+    // Gölge haritaları kaliteye göre 2, 6 veya 8 karede bir yenilenir; en düşük kalitede kapalıdır.
+    const shadowStep = this.quality === 'ultra' ? 2 : this.quality === 'low' ? 8 : 6;
     this.shadowFrame = (this.shadowFrame + 1) % shadowStep;
     this.renderer.shadowMap.needsUpdate = this.quality !== 'lowest' && this.shadowFrame === 0;
     if (this.composer && this.quality === 'ultra') {
@@ -380,7 +380,7 @@ export class Game {
     document.body.classList.toggle('q-lowest', level === 'lowest');
 
     const dpr = window.devicePixelRatio || 1;
-    const ratio = level === 'lowest' ? 0.72 : level === 'low' ? 0.85 : level === 'ultra' ? Math.min(dpr, 1.5) : Math.min(dpr, 1.0);
+    const ratio = level === 'lowest' ? 0.75 : level === 'low' ? 0.9 : level === 'ultra' ? Math.min(dpr, 1.5) : Math.min(dpr, 1.35);
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
 
@@ -756,6 +756,7 @@ export class Game {
     this.pitch = 0;
     this.recoilPitch = 0;
     this.recoilYaw = 0;
+    this.crosshairKick = 0;
     this.fireCooldown = 0;
     this.simFire = false;
     this.fireBuffer = 0;
@@ -842,6 +843,7 @@ export class Game {
     const kill = !!m.kill;
     const amount = m.amount || 0;
     this.hud.showHitmark(head, kill, blocked, amount);
+    if (!blocked && m.target) this.characters.flashHit(m.target, head);
     let pts = Array.isArray(m.pts) && m.pts.length > 0 ? m.pts : null;
     if (!pts && m.target && this.snapshot?.players) {
       const p = this.snapshot.players.find((pl) => pl.id === m.target);
@@ -912,6 +914,7 @@ export class Game {
     this.characters.hideLocalRider();
     this.vehiclePrompt = null;
     this.weapons.reloadUntil = 0;
+    this.crosshairKick = 0;
     this.fireCooldown = 0;
     this.simFire = false;
     this.fireBuffer = 0;
@@ -1623,13 +1626,18 @@ export class Game {
       && (!this.thirdPerson || this.scoped);
     this.weapons.root.visible = showFirstPersonGun;
 
+    if (this.crosshairKick > 0) {
+      this.crosshairKick *= Math.exp(-14 * dt);
+      if (this.crosshairKick < 0.0001) this.crosshairKick = 0;
+    }
+
     const targetFov = this.scoped
       ? weapon.adsFov
       : wantAim
         ? (weapon.scope ? weapon.adsFov : weapon.adsFov + 6)
         : BASE_FOV;
     if (Math.abs(targetFov - this.camera.fov) > 0.01) {
-      const fovRate = (this.scoped || weapon.scope) ? 22 : 13;
+      const fovRate = (this.scoped || weapon.scope) ? 28 : 24;
       this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-fovRate * dt));
       this.camera.updateProjectionMatrix();
     }
@@ -1731,11 +1739,12 @@ export class Game {
     this.attackPulse = 1.0;
     this.characters.triggerAttack(this.localId);
 
-    const pitchMul = this.scoped ? 0.18 : 0.5;
-    const kickMul = this.scoped ? 0.42 : 0.6;
+    const pitchMul = this.scoped ? 0.06 : 0.10;
+    const kickMul = this.scoped ? 0.32 : 0.55;
     this.pitch = clamp(this.pitch + weapon.recoil * pitchMul, -1.42, 1.42);
     this.recoilPitch += weapon.recoil * kickMul;
     this.recoilYaw += (Math.random() - 0.5) * weapon.recoil * kickMul;
+    this.crosshairKick = Math.min(0.032, this.crosshairKick + (weapon.melee ? 0.01 : weapon.recoil * 1.15));
     if (!weapon.melee) {
       this.you.ammo = Math.max(0, this.you.ammo - 1);
       if (this.you.slots && this.you.slots[this.weaponId]) {
@@ -1758,9 +1767,13 @@ export class Game {
     const myTeam = this.localTeam();
     for (const p of players) {
       if (p.id === this.localId || !p.alive || p.team === myTeam) continue;
-      const parts = playerHitParts(p.y, !!p.crouch, !!p.veh, 1, 1, extraR);
+      const vp = this.characters.getVisualPos(p.id);
+      const tx = vp ? vp.x : p.x;
+      const ty = vp ? vp.y : p.y;
+      const tz = vp ? vp.z : p.z;
+      const parts = playerHitParts(ty, !!p.crouch, !!p.veh, 1, 1, extraR);
       for (const part of parts) {
-        const t = raySphere(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, p.x, part.y, p.z, part.r, bestT);
+        const t = raySphere(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, tx, part.y, tz, part.r, bestT);
         if (t !== null && t < bestT) {
           bestT = t;
           hitPlayer = true;
@@ -1799,8 +1812,8 @@ export class Game {
   // --- Kamera (1. Şahıs ve Redcoats.io tarzı 3. Şahıs V tuşu) -------------
 
   updateCamera(dt) {
-    this.recoilPitch *= Math.exp(-10 * dt);
-    this.recoilYaw *= Math.exp(-10 * dt);
+    this.recoilPitch *= Math.exp(-16 * dt);
+    this.recoilYaw *= Math.exp(-16 * dt);
 
     if (this.inVehicle) {
       const model = this.vehicles.get(this.inVehicle);
@@ -1962,7 +1975,7 @@ export class Game {
     s.swimming = this.swimming;
     s.aiming = this.aiming;
     s.scoped = this.scoped;
-    s.spread = this.computeSpread();
+    s.spread = this.computeSpread() + this.crosshairKick;
     s.drivingVehicle = this.inVehicle ? this.vehicles.get(this.inVehicle) : null;
     s.vehiclePrompt = this.vehiclePrompt;
     s.renderInfo = this.renderer.info.render;
@@ -2083,23 +2096,24 @@ export class Game {
       this.simJump = false;
     }
 
-    // Sabit adımlı (60 Hz) simülasyon: kare hızından bağımsız fizik; kare
-    // başına en fazla 5 adım (0.05 sn kırpma) işlenir.
-    const FIXED_DT = 1 / 60;
-    this.simAcc = Math.min(this.simAcc + dt, 0.05);
-    let simSteps = 0;
-    while (this.simAcc + 1e-6 >= FIXED_DT && simSteps < 5) {
-      this.simAcc -= FIXED_DT;
-      simSteps++;
-      if (canControl) {
-        if (!this.inVehicle) this.updateOnFoot(FIXED_DT);
-        this.handleCombat(FIXED_DT);
+    // Sürekli kare-dt simülasyonu: 40..240 Hz ekranlarda sıfır 0/1/2-adım titremesi.
+    // Yalnızca gecikme sıçramalarında (dt > 0.025) çarpışma süpürmesi için 2 eşit yarıya bölünür.
+    if (canControl) {
+      if (dt > 0.025) {
+        const halfDt = dt * 0.5;
+        for (let i = 0; i < 2; i++) {
+          if (!this.inVehicle) this.updateOnFoot(halfDt);
+          this.handleCombat(halfDt);
+        }
+      } else {
+        if (!this.inVehicle) this.updateOnFoot(dt);
+        this.handleCombat(dt);
       }
     }
-    if (simSteps > 0 || !canControl || this.inVehicle) this.simJump = false;
+    this.simJump = false;
 
     // Araç simülasyonu ve uzak araç enterpolasyonu her çizim karesinde kare dt'si
-    // ile çalışır; FIXED_DT sıfır/tek adım salınımındaki 0.02/0.53m titremeyi keser.
+    // ile çalışır.
     this.updateVehicles(dt, canControl);
 
     this.updateVehiclePrompt(dt);

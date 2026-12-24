@@ -1006,10 +1006,10 @@ body {
   box-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
 }
 
-.crosshair .ch-t { width: 1px; height: 8px; left: 0; top: calc(-1 * var(--gap) - 8px); }
-.crosshair .ch-b { width: 1px; height: 8px; left: 0; top: var(--gap); }
-.crosshair .ch-l { height: 1px; width: 8px; top: 0; left: calc(-1 * var(--gap) - 8px); }
-.crosshair .ch-r { height: 1px; width: 8px; top: 0; left: var(--gap); }
+.crosshair .ch-t { width: 1px; height: 8px; left: -0.5px; top: calc(-1 * var(--gap) - 8px); }
+.crosshair .ch-b { width: 1px; height: 8px; left: -0.5px; top: var(--gap); }
+.crosshair .ch-l { height: 1px; width: 8px; top: -0.5px; left: calc(-1 * var(--gap) - 8px); }
+.crosshair .ch-r { height: 1px; width: 8px; top: -0.5px; left: var(--gap); }
 .crosshair .ch-dot {
   position: absolute;
   width: 2px;
@@ -1018,6 +1018,7 @@ body {
   left: -1px;
   top: -1px;
   border-radius: 50%;
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.95), 0 0 0 0.5px rgba(0, 0, 0, 0.72);
 }
 
 .crosshair.aim .ch-t, .crosshair.aim .ch-b, .crosshair.aim .ch-l, .crosshair.aim .ch-r {

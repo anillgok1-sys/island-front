@@ -276,6 +276,24 @@ const GUN_3P_MAT = {
 
 const TEAM_RIG_CACHE = new Map();
 
+// Paylaşılan isabet parlaması materyalleri (kare başına materyal tahsisi ve bellek sızıntısı sıfır).
+const HIT_FLASH_MATS = {
+  body: new THREE.MeshStandardMaterial({
+    color: 0xffd2b3,
+    emissive: 0xff8c42,
+    emissiveIntensity: 1.55,
+    roughness: 0.45,
+    metalness: 0.05,
+  }),
+  head: new THREE.MeshStandardMaterial({
+    color: 0xfff5d6,
+    emissive: 0xffcc44,
+    emissiveIntensity: 2.0,
+    roughness: 0.35,
+    metalness: 0.08,
+  }),
+};
+
 function teamAssets(team) {
   const key = team === 'blue' ? 'blue' : 'red';
   if (TEAM_RIG_CACHE.has(key)) return TEAM_RIG_CACHE.get(key);
@@ -686,6 +704,15 @@ export class Character {
     this.rig = buildRig(player.team, player.weapon);
     this.body = this.rig.body;
     this.root.add(this.body);
+    this._origUniformMat = teamAssets(player.team).uniformMat;
+    this._torsoMesh = null;
+    this._flashUntil = 0;
+    for (const child of this.body.children) {
+      if (child.isMesh && child.material === this._origUniformMat) {
+        this._torsoMesh = child;
+        break;
+      }
+    }
 
     this.armL = this.rig.armL;
     this.armR = this.rig.armR;
@@ -769,8 +796,21 @@ export class Character {
     this.attackAnim = 1.0;
   }
 
+  flashHit(head = false, now = performance.now()) {
+    if (!this._torsoMesh) return;
+    this._torsoMesh.material = head ? HIT_FLASH_MATS.head : HIT_FLASH_MATS.body;
+    this._flashUntil = now + 110;
+  }
+
+  clearHitFlash() {
+    if (!this._torsoMesh || this._flashUntil === 0) return;
+    this._torsoMesh.material = this._origUniformMat;
+    this._flashUntil = 0;
+  }
+
   update(p, dt) {
     const now = performance.now();
+    if (this._flashUntil && now >= this._flashUntil) this.clearHitFlash();
     this.isLocal = !!p.isLocal;
     if (p.attackPulse) this.attackAnim = Math.max(this.attackAnim, p.attackPulse);
     this.attackAnim = Math.max(0, this.attackAnim - dt * 5.2);
@@ -1067,8 +1107,21 @@ export class CharacterManager {
     if (ch) ch.triggerAttack();
   }
 
+  getVisualPos(id) {
+    const ch = this.characters.get(id);
+    if (!ch || !ch.root || !ch.root.visible) return null;
+    const p = ch.root.position;
+    return { x: p.x, y: p.y, z: p.z };
+  }
+
+  flashHit(id, head = false) {
+    const ch = this.characters.get(id);
+    if (ch) ch.flashHit(!!head);
+  }
+
   update(players, localId, dt, localThirdPersonState = null, camPos = null, scoped = false) {
     const seen = new Set();
+    const now = performance.now();
     // Normal bakışta 300m, dürbün açıkken 680m culling (draw call bütçesini korur).
     const maxVisD2 = scoped ? 680 * 680 : 300 * 300;
     for (const p of players) {
@@ -1078,6 +1131,8 @@ export class CharacterManager {
       if (!ch) {
         ch = new Character(this.scene, p);
         this.characters.set(p.id, ch);
+      } else if (ch._flashUntil && now >= ch._flashUntil) {
+        ch.clearHitFlash();
       }
       const corpseDone = !p.alive && !ch.wasAlive && ch.deathElapsed >= CORPSE_DURATION;
       if (corpseDone) {

@@ -29,7 +29,8 @@ function hashCell(ix, iz, salt) {
 }
 
 const NEAR_GRASS_CELL = 1.45;
-const NEAR_GRASS_MAX = 1100;
+const NEAR_GRASS_MAX = 420;
+const NEAR_GRASS_ULTRA_MAX = 700;
 
 function scaleGeometryUv(geo, su, sv) {
   const uv = geo.attributes.uv;
@@ -506,14 +507,14 @@ export class World {
     this.scene.add(hemi);
     this.hemi = hemi;
 
-    // Parlak, sıcak-doğal öğle sonrası güneşi.
+    // Parlak, sıcak-doğal öğle sonrası güneşi (1024 keskin gölge haritası, ultra'da 2048).
     const sun = new THREE.DirectionalLight(SUN_COLOR, 2.45);
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
-    sun.shadow.camera.left = -85;
-    sun.shadow.camera.right = 85;
-    sun.shadow.camera.top = 85;
-    sun.shadow.camera.bottom = -85;
+    sun.shadow.camera.left = -75;
+    sun.shadow.camera.right = 75;
+    sun.shadow.camera.top = 75;
+    sun.shadow.camera.bottom = -75;
     sun.shadow.camera.near = 1;
     sun.shadow.camera.far = 520;
     sun.shadow.bias = -0.0004;
@@ -529,7 +530,7 @@ export class World {
     fill.position.set(-130, 90, -150);
     this.scene.add(fill);
     this.fill = fill;
-    this.shadowExtent = 85;
+    this.shadowExtent = 75;
     this.flagTimer = 0;
   }
 
@@ -600,8 +601,8 @@ export class World {
   }
 
   // Gölge kamerasının kapsama alanını değiştirir. Menüde tüm ada, oyunda ise
-  // oyuncunun çevresi gölgelenir; aynı 2048 harita yeniden ayrılmaz, sadece
-  // projeksiyon güncellenir (ek bellek yok).
+  // oyuncunun çevresi gölgelenir; aynı 1024 harita (ultra'da 2048) yeniden
+  // ayrılmaz, sadece projeksiyon güncellenir (ek bellek yok).
   setShadowExtent(extent) {
     if (Math.abs(this.shadowExtent - extent) < 1) return;
     this.shadowExtent = extent;
@@ -751,12 +752,10 @@ export class World {
     const pos = geo.attributes.position;
     const uv = geo.attributes.uv;
     const colors = new Float32Array(pos.count * 3);
-    const color = new THREE.Color();
-    const neutral = new THREE.Color(0xffffff);
-    const zoneTint = new THREE.Color(0xf2e3c8);
+    const zoneWeights = new Float32Array(pos.count);
 
-    // Vertex renkleri yalnızca ele geçirme bölgelerinde hafif sıcak toprak tonlaması taşır;
-    // beneksiz yükseklik/eğim bant geçişi tamamen fragment shader içinde dünya uzayında yapılır.
+    // Vertex renkleri temiz beyaz tutulur (çamurlu çarpma yok); bölge toprak aşınması
+    // aZone özniteliğiyle doğrudan fragment shader'da sıcak toprak olarak harmanlanır.
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
@@ -770,119 +769,154 @@ export class World {
           zoneWeight = Math.max(zoneWeight, 1 - smoothstep(zone.radius * 0.45, zone.radius * 1.1, d));
         }
       }
-      color.copy(neutral).lerp(zoneTint, zoneWeight * 0.72 * smoothstep(2.0, 5.0, h));
-      colors[i * 3] = color.r;
-      colors[i * 3 + 1] = color.g;
-      colors[i * 3 + 2] = color.b;
+      zoneWeights[i] = zoneWeight * smoothstep(2.0, 5.0, h);
+      colors[i * 3] = 1;
+      colors[i * 3 + 1] = 1;
+      colors[i * 3 + 2] = 1;
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setAttribute('aZone', new THREE.BufferAttribute(zoneWeights, 1));
     geo.computeVertexNormals();
 
-    const tset = this.texSets.terrain;
+    // Saf mat arazi materyali: çamurlu albedo/ORM/normal haritaları yok; keskin çayır dokusu shader'da üretilir.
     const mat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      map: tset.map,
-      normalMap: tset.normalMap,
-      normalScale: new THREE.Vector2(0.14, 0.14),
-      roughnessMap: tset.ormMap,
-      metalnessMap: tset.ormMap,
-      aoMap: tset.ormMap,
-      aoMapIntensity: 0.18,
-      roughness: 1,
-      metalness: 1,
+      roughness: 0.94,
+      metalness: 0.0,
       dithering: true,
     });
-    // Redcoats tarzı temiz arazi shader'ı: 4 m yumuşak yükseklik geçişleri (kum -> zeytin çayır -> kaya),
-    // eğim tabanlı toprak derinliği ve beneksiz pürüzsüz tepeler (CSM + gölgelerle tam uyumlu).
+    // Redcoats tarzı temiz, bütünlüklü güneşli çayır shader'ı: 3.0 m kıyı kumu geçişi,
+    // en yüksek tepelere kadar (h=55m) grileşmeyen yemyeşil çayır, yalnızca dik uçurumlarda kaya,
+    // 55 m sonrası yumuşak sönümlenen keskin prosedürel çim yaprağı mikro detayı (CSM + gölge uyumlu).
     const macroMap = this.macroMap;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uMacroMap = { value: macroMap };
+      shader.uniforms.uSunDir = { value: SUN_DIR };
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
           `#include <common>
+          attribute float aZone;
           varying vec3 vTerrainWorldPos;
-          varying vec3 vTerrainWorldNorm;`,
+          varying vec3 vTerrainWorldNorm;
+          varying float vTerrainDist;
+          varying float vTerrainZone;`,
         )
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
           vec4 tWorldPos = modelMatrix * vec4(transformed, 1.0);
           vTerrainWorldPos = tWorldPos.xyz;
-          vTerrainWorldNorm = normalize(mat3(modelMatrix) * objectNormal);`,
+          vTerrainWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
+          vTerrainDist = length(cameraPosition - tWorldPos.xyz);
+          vTerrainZone = aZone;`,
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
           `#include <common>
           uniform sampler2D uMacroMap;
+          uniform vec3 uSunDir;
           varying vec3 vTerrainWorldPos;
-          varying vec3 vTerrainWorldNorm;`,
+          varying vec3 vTerrainWorldNorm;
+          varying float vTerrainDist;
+          varying float vTerrainZone;
+
+          float terrainHash(vec2 p) {
+            vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+            p3 += dot(p3, p3.yzx + 33.33);
+            return fract((p3.x + p3.y) * p3.z);
+          }
+          float terrainNoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(terrainHash(i), terrainHash(i + vec2(1.0, 0.0)), u.x),
+              mix(terrainHash(i + vec2(0.0, 1.0)), terrainHash(i + vec2(1.0, 1.0)), u.x),
+              u.y
+            );
+          }`,
         )
         .replace(
           '#include <map_fragment>',
-          `const float mixingArea = 4.0;
-          float h = vTerrainWorldPos.y;
+          `float h = vTerrainWorldPos.y;
           vec3 wNorm = normalize(vTerrainWorldNorm);
           float slope = 1.0 - clamp(wNorm.y, 0.0, 1.0);
+          float sunFacing = clamp(dot(wNorm, normalize(uSunDir)), 0.0, 1.0);
           float directionalLighting = clamp(wNorm.y * 0.65 + 0.35, 0.45, 1.0);
 
-          // Büyük ölçekli sakin makro ton kırılması (çamurlu yüksek frekans gürültüsü yok).
-          vec3 macroTex = texture2D(uMacroMap, vTerrainWorldPos.xz * 0.0045 + vec2(0.37, 0.61)).rgb;
+          // Geniş ölçekli yumuşak makro çayır kırılması (düşük frekans, sıfır çamur).
+          vec3 macroTex = texture2D(uMacroMap, vTerrainWorldPos.xz * 0.0042 + vec2(0.37, 0.61)).rgb;
           float macroLum = dot(macroTex, vec3(0.299, 0.587, 0.114));
-          vec3 macroTex2 = texture2D(uMacroMap, vTerrainWorldPos.xz * 0.014 + vec2(-0.21, 0.43)).rgb;
+          vec3 macroTex2 = texture2D(uMacroMap, vTerrainWorldPos.xz * 0.0135 + vec2(-0.21, 0.43)).rgb;
           float macroBroad = dot(macroTex2, vec3(0.299, 0.587, 0.114));
-          float macroMix = macroLum * 0.68 + macroBroad * 0.32;
+          float macroMix = clamp(macroLum * 0.65 + macroBroad * 0.35, 0.0, 1.0);
 
-          // 10 m dünya ölçekli çok hafif bant hissi (hız ve mesafe okumayı kolaylaştırır).
-          vec2 tileWave = sin(vTerrainWorldPos.xz * 0.6283185);
-          float tileTone = 1.0 + (tileWave.x * tileWave.y) * 0.018;
+          // Linear renk uzayı (sRGB^2.2) — Redcoats tarzı canlı, temiz, bütünlüklü Akdeniz çayırı.
+          vec3 wetSand = vec3(0.30, 0.22, 0.095);
+          vec3 warmSand = vec3(0.70, 0.53, 0.24);
+          vec3 meadowShade = vec3(0.082, 0.195, 0.032);
+          vec3 meadowBase = vec3(0.145, 0.305, 0.048);
+          vec3 meadowSun = vec3(0.225, 0.405, 0.072);
+          vec3 crestMeadow = vec3(0.245, 0.415, 0.082);
+          vec3 beatenEarth = vec3(0.32, 0.225, 0.10);
+          vec3 trailEarth = vec3(0.27, 0.195, 0.092);
+          vec3 rockLight = vec3(0.36, 0.34, 0.295);
+          vec3 rockDark = vec3(0.21, 0.20, 0.172);
 
-          // Linear renk uzayı (sRGB^2.2) — gün ışığında göz yormayan sakin Akdeniz/Redcoats paleti.
-          vec3 wetSand = vec3(0.33, 0.26, 0.13);
-          vec3 warmSand = vec3(0.68, 0.54, 0.30);
-          vec3 meadowBase = vec3(0.145, 0.265, 0.058);
-          vec3 meadowSun = vec3(0.205, 0.345, 0.078);
-          vec3 meadowShade = vec3(0.098, 0.190, 0.040);
-          vec3 earthSlope = vec3(0.265, 0.182, 0.095);
-          vec3 rockLight = vec3(0.315, 0.295, 0.252);
-          vec3 rockDark = vec3(0.165, 0.155, 0.128);
+          // 1) Su altı ıslak kum -> sıcak altın kıyı kumu (3.0 m yumuşak kıyı bandı).
+          vec3 shoreCol = mix(wetSand, warmSand, smoothstep(-1.0, 1.4, h));
 
-          // 1) Su altı ıslak kum -> sıcak kıyı kumu.
-          vec3 shoreCol = mix(wetSand, warmSand, smoothstep(-0.8, 1.4, h));
+          // 2) Kıyıdan (h >= 2.8 m) en yüksek tepelere (h = 55 m) kadar bütünlüklü yeşil çayır — gri tepe yok!
+          float sunWarm = smoothstep(0.25, 0.90, sunFacing);
+          vec3 meadowCol = mix(meadowShade, meadowBase, smoothstep(0.18, 0.60, macroMix * 0.72 + sunWarm * 0.28));
+          meadowCol = mix(meadowCol, meadowSun, smoothstep(0.50, 0.88, macroMix * 0.56 + sunWarm * 0.44));
+          // Yüksek tepelerde gri yerine hafif sıcak güneşli çayır açıklığı.
+          float crestWarm = smoothstep(18.0, 50.0, h) * smoothstep(0.15, 0.78, sunFacing);
+          meadowCol = mix(meadowCol, crestMeadow, crestWarm * 0.30);
+          // Vadi ve eğimlerde sakin zeytin derinliği.
+          meadowCol = mix(meadowCol, meadowShade, smoothstep(0.14, 0.36, slope) * 0.24);
 
-          // 2) Sakin güneşli zeytin çayır.
-          vec3 meadowCol = mix(meadowBase, meadowSun, smoothstep(0.28, 0.76, macroMix));
-          meadowCol = mix(meadowCol, meadowShade, smoothstep(0.10, 0.28, slope) * 0.42);
-          float shoreToMeadow = smoothstep(3.5 - mixingArea * 0.5, 3.5 + mixingArea * 0.5, h + (macroLum - 0.5) * 1.4);
+          float shoreToMeadow = smoothstep(2.8 - 1.5, 2.8 + 1.5, h + (macroLum - 0.5) * 0.8);
           vec3 terrainCol = mix(shoreCol, meadowCol, shoreToMeadow);
 
-          // 3) Vadi ve yamaçlarda doğal toprak derinliği (düz çayırlar sakin yeşil kalır).
-          float earthMask = smoothstep(0.14, 0.38, slope) * smoothstep(2.4, 5.2, h);
-          vec3 earthCol = mix(earthSlope * 0.88, earthSlope * 1.12, macroBroad);
-          terrainCol = mix(terrainCol, earthCol, earthMask * 0.85);
+          // 3) Ele geçirme bölgelerinde yumuşak çiğnenmiş toprak ve orta patikalarda hafif iz.
+          float zoneDirt = clamp(vTerrainZone * (0.34 + 0.20 * macroBroad), 0.0, 0.46) * shoreToMeadow;
+          terrainCol = mix(terrainCol, mix(beatenEarth * 0.92, beatenEarth * 1.12, macroLum), zoneDirt);
+          float trailMask = smoothstep(0.30, 0.55, slope) * smoothstep(2.8, 5.5, h) * (0.20 + 0.14 * macroBroad);
+          terrainCol = mix(terrainCol, trailEarth, trailMask);
 
-          // 4) Yüksek rakım (>28 m) veya dik yamaçlarda temiz kireçtaşı kayalıkları.
-          float rockH = smoothstep(28.0 - mixingArea * 0.5, 28.0 + mixingArea * 0.5, h + (macroLum - 0.5) * 2.5);
-          float rockS = smoothstep(0.34, 0.56, slope);
-          float rockMask = max(rockH, rockS);
+          // 4) Temiz kireçtaşı kaya YALNIZCA gerçekten dik uçurumlarda (slope > 0.56..0.78).
+          float cliffMask = smoothstep(0.56, 0.78, slope);
           vec3 rockCol = mix(rockDark, rockLight, clamp(macroMix * 0.85 + 0.12, 0.0, 1.0));
-          terrainCol = mix(terrainCol, rockCol, rockMask);
+          terrainCol = mix(terrainCol, rockCol, cliffMask);
 
-          // 5) 10 m arazi dokusundan sadece çok hafif yüzey tanesi (beneklenme/çamur sıfır).
-          float texGrain = 1.0;
-          #ifdef USE_MAP
-            vec3 tSample = texture2D(map, vMapUv).rgb;
-            float tLum = dot(tSample, vec3(0.299, 0.587, 0.114));
-            texGrain = mix(0.955, 1.045, clamp((tLum - 0.65) * 2.2 + 0.5, 0.0, 1.0));
-          #endif
+          // 5) Yakın mesafe keskin prosedürel çim yaprağı mikro detayı (55 m sonrası yumuşakça sönümlenir).
+          float detailFade = 1.0 - smoothstep(18.0, 55.0, vTerrainDist);
+          float microDetail = 1.0;
+          if (detailFade > 0.01) {
+            float tuft = terrainNoise(vTerrainWorldPos.xz * 1.35);
+            vec2 rotA = mat2(0.80, -0.60, 0.60, 0.80) * vTerrainWorldPos.xz;
+            vec2 rotB = mat2(0.36, 0.93, -0.93, 0.36) * vTerrainWorldPos.xz;
+            float bladeA = terrainNoise(rotA * vec2(6.8, 2.9));
+            float bladeB = terrainNoise(rotB * vec2(11.5, 4.8));
+            float bladeCrisp = smoothstep(0.26, 0.74, bladeA * 0.58 + bladeB * 0.42);
+            float fineGrain = (bladeCrisp * 0.68 + tuft * 0.32) - 0.5;
+            float grassStrength = shoreToMeadow * (1.0 - cliffMask);
+            float sandRipple = sin(vTerrainWorldPos.x * 2.2 + vTerrainWorldPos.z * 1.7 + tuft * 2.4) * 0.025;
+            float microAmp = mix(0.08, 0.22, grassStrength);
+            microDetail = 1.0 + (fineGrain * microAmp + sandRipple * (1.0 - shoreToMeadow)) * detailFade;
+            vec3 bladeTint = mix(vec3(0.94, 0.99, 0.89), vec3(1.07, 1.06, 0.91), bladeCrisp);
+            terrainCol = mix(terrainCol, terrainCol * bladeTint, grassStrength * detailFade * 0.72);
+          }
 
-          // 6) Eğim kontur aydınlatması.
-          float slopeShade = mix(0.76, 1.05, clamp((directionalLighting - 0.45) / 0.55, 0.0, 1.0));
-          diffuseColor.rgb *= terrainCol * texGrain * tileTone * slopeShade;`,
+          // 6) Çok hafif kontur aydınlatma desteği (asıl ışık ve gölge CSM/DirectionalLight'tan gelir).
+          float slopeShade = mix(0.86, 1.05, clamp((directionalLighting - 0.45) / 0.55, 0.0, 1.0));
+          diffuseColor.rgb *= terrainCol * microDetail * slopeShade;`,
         );
     };
-    mat.customProgramCacheKey = () => 'terrain-redcoats-v3';
+    mat.customProgramCacheKey = () => 'terrain-clean-v4';
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     mesh.castShadow = false;
@@ -1434,6 +1468,7 @@ export class World {
     bushGroups.forEach((list, gi) => {
       if (!list.length) return;
       const mesh = new THREE.InstancedMesh(bushGeos[gi], bushMat, list.length);
+      mesh.castShadow = false;
       mesh.receiveShadow = true;
       list.forEach((b, i) => {
         const s = b.scale * (0.92 + propRand() * 0.22);
@@ -1502,6 +1537,7 @@ export class World {
       }
     }
     const grass = new THREE.InstancedMesh(grassGeo, grassMat, tufts.length);
+    grass.castShadow = false;
     grass.receiveShadow = false;
     tufts.forEach((gr, i) => {
       dummy.position.set(gr.x, gr.y - 0.02, gr.z);
@@ -1522,7 +1558,8 @@ export class World {
     // Kamera çevresinde yoğun, dünya-kafesli yakın çim halısı: adanın geneline
     // seyrek dağılmış tutamları yakın planda doldurur; kamera hareket ettikçe
     // hücreler dünyaya sabit kalır (titreme/pop olmaz).
-    const nearGrass = new THREE.InstancedMesh(grassGeo, grassMat, NEAR_GRASS_MAX);
+    const nearGrass = new THREE.InstancedMesh(grassGeo, grassMat, NEAR_GRASS_ULTRA_MAX);
+    nearGrass.castShadow = false;
     nearGrass.receiveShadow = false;
     nearGrass.frustumCulled = false;
     nearGrass.count = 0;
@@ -1533,13 +1570,26 @@ export class World {
     this.nearGrassTimer = 0;
   }
 
+  nearGrassLimit(level = this.quality) {
+    if (level === 'lowest') return 0;
+    if (level === 'low') return 150;
+    if (level === 'ultra') return NEAR_GRASS_ULTRA_MAX;
+    return NEAR_GRASS_MAX;
+  }
+
   rebuildNearGrass(cx, cz) {
     const mesh = this.nearGrass;
     if (!mesh) return;
+    const maxCount = this.nearGrassLimit(this.quality);
+    if (maxCount <= 0) {
+      mesh.count = 0;
+      return;
+    }
     const low = this.quality === 'low';
-    const radius = low ? 18 : 26;
+    const ultra = this.quality === 'ultra';
+    const radius = low ? 16 : ultra ? 26 : 22;
     const r2 = radius * radius;
-    const density = low ? 0.35 : 0.62;
+    const density = low ? 0.36 : ultra ? 0.62 : 0.56;
     const inv = 1 / NEAR_GRASS_CELL;
     const minIx = Math.floor((cx - radius) * inv);
     const maxIx = Math.floor((cx + radius) * inv);
@@ -1548,8 +1598,8 @@ export class World {
     const dummy = this._nearDummy || (this._nearDummy = new THREE.Object3D());
     const color = this._nearColor || (this._nearColor = new THREE.Color());
     let n = 0;
-    for (let iz = minIz; iz <= maxIz && n < NEAR_GRASS_MAX; iz++) {
-      for (let ix = minIx; ix <= maxIx && n < NEAR_GRASS_MAX; ix++) {
+    for (let iz = minIz; iz <= maxIz && n < maxCount; iz++) {
+      for (let ix = minIx; ix <= maxIx && n < maxCount; ix++) {
         if (hashCell(ix, iz, 11) > density) continue;
         const x = (ix + 0.1 + 0.8 * hashCell(ix, iz, 12)) * NEAR_GRASS_CELL;
         const z = (iz + 0.1 + 0.8 * hashCell(ix, iz, 13)) * NEAR_GRASS_CELL;
@@ -2429,7 +2479,17 @@ export class World {
     } else if (this.sun) {
       this.sun.castShadow = shadowsOn;
     }
-    if (this.sun) this.sun.castShadow = shadowsOn;
+    if (this.sun) {
+      const shadowSize = ultra ? 2048 : 1024;
+      if (this.sun.shadow.mapSize.x !== shadowSize || this.sun.shadow.mapSize.y !== shadowSize) {
+        this.sun.shadow.mapSize.set(shadowSize, shadowSize);
+        if (this.sun.shadow.map) {
+          this.sun.shadow.map.dispose();
+          this.sun.shadow.map = null;
+        }
+      }
+      this.sun.castShadow = shadowsOn;
+    }
     for (const m of this.treeMeshes) m.castShadow = shadowsOn;
     for (const m of this.palmMeshes) {
       m.visible = level !== 'lowest';
@@ -2437,14 +2497,20 @@ export class World {
     }
     for (const m of this.bushMeshes) {
       m.visible = level !== 'lowest';
+      m.castShadow = false;
       m.count = level === 'low' ? Math.ceil(m.userData.fullCount * 0.5) : m.userData.fullCount;
     }
     if (this.grassMesh) {
       this.grassMesh.visible = level !== 'lowest';
+      this.grassMesh.castShadow = false;
       this.grassMesh.count = level === 'low' ? Math.min(450, this.grassMesh.userData.fullCount) : this.grassMesh.userData.fullCount;
     }
     if (this.nearGrass) {
-      this.nearGrass.visible = level !== 'lowest';
+      const limit = this.nearGrassLimit(level);
+      this.nearGrass.visible = limit > 0;
+      this.nearGrass.castShadow = false;
+      this.nearGrass.userData.fullCount = limit;
+      if (limit <= 0) this.nearGrass.count = 0;
       this.nearGrassCenter.x = 1e9;
       this.nearGrassCenter.z = 1e9;
       this.nearGrassTimer = 0;
@@ -2544,7 +2610,7 @@ export class World {
     // gölgeler gökyüzündeki güneş lekesiyle aynı taraftan düşer.
     if (this.sun) {
       if (focusPos) {
-        this.setShadowExtent(85);
+        this.setShadowExtent(75);
         this.sun.position.copy(focusPos).add(SUN_OFFSET);
         this.sun.target.position.copy(focusPos);
       } else {
