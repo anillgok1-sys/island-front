@@ -13,7 +13,7 @@ import {
 import { botTick, createBotPlayer, resetBot, redistributeBotRoles } from './bots.js';
 
 const MAX_TEAM = 12;
-const TARGET_TEAM = 10;
+const TARGET_TEAM = 12;
 const MAX_PLAYERS = 28;
 const MAX_MSG = 8192;
 
@@ -526,26 +526,49 @@ export class Game {
       return { ...(bestSpot || spawnAround(base)), zoneId: base.id };
     }
 
-    // Cephe yakını taktik doğuş: düşmanlara 58–120m güvenli çatışma mesafesinde,
-    // kendi üssü yönünde konumlan ki oyuncu dakikalarca boş koşmasın.
+    // Cephe yakını taktik doğuş: çatışmalı/aktif cephe bölgelerine ve yoğun düşman mangalarına
+    // 65–125m güvenli çatışma mesafesinde, kendi üssü yönünde konumlan.
+    const hotBonus = { hill: 80, village: 65, farm: 60, harbor: 45 };
+    let frontZone = null;
+    let bestFrontScore = -Infinity;
+    for (const zs of this.zones) {
+      const zd = this.zoneDef(zs.id);
+      if (!zd || zd.type === 'hq') continue;
+      let score = hotBonus[zd.id] || 0;
+      if (zs.contested) score += 260;
+      else if (zs.progress > 0) score += 160 + zs.progress;
+      if (zs.owner && zs.owner !== team) score += 45;
+      if (score > bestFrontScore) {
+        bestFrontScore = score;
+        frontZone = zd;
+      }
+    }
+
     if (enemies.length) {
+      // Yalnız bir sızmacının peşine takılmak yerine aktif cepheye en yakın düşman kümesini çapa al.
       let anchor = enemies[0];
-      let bestD = dist2d(base.x, base.z, anchor.x, anchor.z);
-      for (let i = 1; i < enemies.length; i++) {
-        const d = dist2d(base.x, base.z, enemies[i].x, enemies[i].z);
-        if (d < bestD) {
-          bestD = d;
-          anchor = enemies[i];
+      let bestAnchorScore = Infinity;
+      for (const e of enemies) {
+        let score = dist2d(base.x, base.z, e.x, e.z) * 0.55;
+        if (frontZone) score += dist2d(frontZone.x, frontZone.z, e.x, e.z) * 0.75;
+        let cluster = 0;
+        for (const other of enemies) {
+          if (other !== e && dist2d(e.x, e.z, other.x, other.z) < 75) cluster++;
+        }
+        score -= Math.min(cluster, 4) * 55;
+        if (score < bestAnchorScore) {
+          bestAnchorScore = score;
+          anchor = e;
         }
       }
       const backAngle = Math.atan2(base.z - anchor.z, base.x - anchor.x);
       let fallbackSpot = null;
       for (let i = 0; i < 40; i++) {
-        const spread = (Math.random() - 0.5) * 1.5;
-        const dist = 75 + Math.random() * 60;
+        const spread = (Math.random() - 0.5) * 1.45;
+        const dist = 68 + Math.random() * 58;
         const x = anchor.x + Math.cos(backAngle + spread) * dist;
         const z = anchor.z + Math.sin(backAngle + spread) * dist;
-        const h = this.isSpotValidForSpawn(team, x, z, 65);
+        const h = this.isSpotValidForSpawn(team, x, z, 62);
         if (h === null) continue;
         const spot = { x, y: h + 0.1, z, zoneId: base.id, faceX: anchor.x, faceZ: anchor.z };
         // Mümkünse doğrudan düşman görüş hattı dışındaki (siper arkası) noktayı seç.
@@ -555,16 +578,18 @@ export class Game {
       }
       if (fallbackSpot) return fallbackSpot;
     } else {
-      // Maç başlangıcı: HQ'dan merkeze (0,0) doğru ileri konuşlanma (merkezden 110–210m).
-      const fromCenter = Math.atan2(base.z, base.x);
+      // Maç başlangıcı: HQ'dan merkez kaleye/cepheye (Gözetleme Tepesi / Çiftlik / Köy) doğru ileri konuşlanma.
+      const pushX = frontZone ? frontZone.x * 0.55 : 0;
+      const pushZ = frontZone ? frontZone.z * 0.55 : 0;
+      const fromPush = Math.atan2(base.z - pushZ, base.x - pushX);
       for (let i = 0; i < 36; i++) {
-        const spread = (Math.random() - 0.5) * 1.1;
-        const dist = 110 + Math.random() * 100;
-        const x = Math.cos(fromCenter + spread) * dist;
-        const z = Math.sin(fromCenter + spread) * dist;
+        const spread = (Math.random() - 0.5) * 1.05;
+        const dist = 105 + Math.random() * 95;
+        const x = pushX + Math.cos(fromPush + spread) * dist;
+        const z = pushZ + Math.sin(fromPush + spread) * dist;
         const h = this.isSpotValidForSpawn(team, x, z, 45);
         if (h !== null) {
-          return { x, y: h + 0.1, z, zoneId: base.id, faceX: 0, faceZ: 0 };
+          return { x, y: h + 0.1, z, zoneId: base.id, faceX: pushX, faceZ: pushZ };
         }
       }
     }
@@ -1941,6 +1966,7 @@ export class Game {
   }
 
   vehicleSnapshot(v) {
+    const driver = v.driver ? this.players.get(v.driver) : null;
     return {
       id: v.id,
       type: v.type,
@@ -1952,6 +1978,7 @@ export class Game {
       rz: r2(v.rz),
       speed: r2(v.speed),
       driver: v.driver,
+      team: driver ? driver.team : null,
       passenger: v.passenger,
       passenger2: v.passenger2 || null,
       personal: !!v.personal,

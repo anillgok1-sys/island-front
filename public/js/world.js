@@ -1982,6 +1982,123 @@ export class World {
           }
           break;
         }
+        case 'fort': {
+          // Redcoats tarzı tepe taş kalesi: eğimli zemin eteği, 4 yuvarlak köşe kulesi,
+          // mazgallı surlar, ahşap yürüyüş yolu, açık kemerli ana kapı ve uzun sancaklar.
+          const stoneLight = 0xa9a08f;
+          const stoneMid = 0x8f8778;
+          const stoneDark = 0x6c665c;
+          const timber = 0x62442a;
+          const iron = 0x2f3438;
+          const slate = 0x4c545c;
+
+          // Zemin eteği + iç taş avlu döşemesi (yamaçta boşluk bırakmaz)
+          this.addBox(group, 10.6 * scale, 1.5 * scale, 9.2 * scale, 0, -0.62 * scale, 0, stoneDark, 'plaster');
+          this.addBox(group, 8.2 * scale, 0.2 * scale, 6.8 * scale, 0, 0.1 * scale, 0, stoneMid, 'plaster');
+
+          // Kalın sur duvarları (sol, sağ, arka ve açık kapılı ön duvar)
+          this.addBox(group, 1.35 * scale, 4.3 * scale, 7.6 * scale, -4.5 * scale, 2.15 * scale, 0, stoneLight, 'plaster');
+          this.addBox(group, 1.35 * scale, 4.3 * scale, 7.6 * scale, 4.5 * scale, 2.15 * scale, 0, stoneLight, 'plaster');
+          this.addBox(group, 9.0 * scale, 4.3 * scale, 1.35 * scale, 0, 2.15 * scale, -3.8 * scale, stoneLight, 'plaster');
+          this.addBox(group, 2.85 * scale, 4.3 * scale, 1.35 * scale, -3.05 * scale, 2.15 * scale, 3.8 * scale, stoneLight, 'plaster');
+          this.addBox(group, 2.85 * scale, 4.3 * scale, 1.35 * scale, 3.05 * scale, 2.15 * scale, 3.8 * scale, stoneLight, 'plaster');
+
+          // Alt koyu taş kaide şeridi + üst saçak/korniş
+          for (const [bx, bz, bw, bd] of [
+            [-4.5, 0, 1.58, 7.7], [4.5, 0, 1.58, 7.7], [0, -3.8, 9.1, 1.58],
+            [-3.05, 3.8, 2.95, 1.58], [3.05, 3.8, 2.95, 1.58],
+          ]) {
+            this.addBox(group, bw * scale, 0.85 * scale, bd * scale, bx * scale, 0.42 * scale, bz * scale, stoneDark, 'plaster');
+            this.addBox(group, (bw + 0.14) * scale, 0.28 * scale, (bd + 0.14) * scale, bx * scale, 4.16 * scale, bz * scale, stoneDark, 'plaster');
+          }
+
+          // İç ahşap savunma yürüyüş yolu ve kiriş desteği
+          this.addBox(group, 0.9 * scale, 0.22 * scale, 6.4 * scale, -3.45 * scale, 3.15 * scale, 0, timber, 'wood');
+          this.addBox(group, 0.9 * scale, 0.22 * scale, 6.4 * scale, 3.45 * scale, 3.15 * scale, 0, timber, 'wood');
+          this.addBox(group, 7.4 * scale, 0.22 * scale, 0.9 * scale, 0, 3.15 * scale, -2.75 * scale, timber, 'wood');
+
+          // Mazgal dişleri (battlement merlons)
+          for (const lz of [-2.1, -0.7, 0.7, 2.1]) {
+            this.addBox(group, 0.42 * scale, 0.88 * scale, 0.82 * scale, -4.96 * scale, 4.72 * scale, lz * scale, stoneMid, 'plaster');
+            this.addBox(group, 0.42 * scale, 0.88 * scale, 0.82 * scale, 4.96 * scale, 4.72 * scale, lz * scale, stoneMid, 'plaster');
+          }
+          for (const lx of [-2.6, -1.3, 0, 1.3, 2.6]) {
+            this.addBox(group, 0.82 * scale, 0.88 * scale, 0.42 * scale, lx * scale, 4.72 * scale, -4.26 * scale, stoneMid, 'plaster');
+          }
+          for (const lx of [-2.65, 2.65]) {
+            this.addBox(group, 0.85 * scale, 0.88 * scale, 0.42 * scale, lx * scale, 4.72 * scale, 4.26 * scale, stoneMid, 'plaster');
+          }
+
+          // Kemerli ana kapı (açık, yürünebilir) + demir parmaklık uçları + açık ahşap kanatlar
+          this.addBox(group, 0.52 * scale, 3.6 * scale, 1.66 * scale, -1.62 * scale, 1.8 * scale, 3.82 * scale, stoneDark, 'plaster');
+          this.addBox(group, 0.52 * scale, 3.6 * scale, 1.66 * scale, 1.62 * scale, 1.8 * scale, 3.82 * scale, stoneDark, 'plaster');
+          this.addBox(group, 3.7 * scale, 0.85 * scale, 1.72 * scale, 0, 3.92 * scale, 3.82 * scale, stoneDark, 'plaster');
+          this.addBox(group, 3.8 * scale, 0.24 * scale, 1.88 * scale, 0, 4.44 * scale, 3.82 * scale, stoneLight, 'plaster');
+          // Kemer omuz taşları
+          const archL = this.addBox(group, 0.85 * scale, 0.38 * scale, 1.68 * scale, -1.16 * scale, 3.42 * scale, 3.82 * scale, stoneMid, 'plaster');
+          archL.rotation.z = 0.45;
+          const archR = this.addBox(group, 0.85 * scale, 0.38 * scale, 1.68 * scale, 1.16 * scale, 3.42 * scale, 3.82 * scale, stoneMid, 'plaster');
+          archR.rotation.z = -0.45;
+          // Açık duran kapı kanatları
+          this.addBox(group, 0.14 * scale, 3.1 * scale, 1.25 * scale, -1.35 * scale, 1.55 * scale, 2.55 * scale, timber, 'wood');
+          this.addBox(group, 0.14 * scale, 3.1 * scale, 1.25 * scale, 1.35 * scale, 1.55 * scale, 2.55 * scale, timber, 'wood');
+          // Kaldırılmış demir parmaklık dişleri
+          for (const px of [-0.95, -0.48, 0, 0.48, 0.95]) {
+            this.addBox(group, 0.08 * scale, 0.58 * scale, 0.08 * scale, px * scale, 3.24 * scale, 3.95 * scale, iron, 'metal');
+          }
+          // Kapı üstü takım arması / sancağı
+          const gateBanner = this.addBox(group, 1.85 * scale, 0.88 * scale, 0.06 * scale, 0, 4.92 * scale, 4.52 * scale, teamTint, 'fabric');
+          gateBanner.castShadow = false;
+          this.addBox(group, 2.08 * scale, 0.1 * scale, 0.1 * scale, 0, 5.38 * scale, 4.52 * scale, iron, 'metal');
+
+          // 4 yuvarlak köşe kulesi (arka ikisi yüksek külahlı, ön ikisi mazgallı burç)
+          const turrets = [
+            { x: -4.5, z: -3.8, h: 6.4, roof: true },
+            { x: 4.5, z: -3.8, h: 6.4, roof: true },
+            { x: -4.5, z: 3.8, h: 5.2, roof: false },
+            { x: 4.5, z: 3.8, h: 5.2, roof: false },
+          ];
+          for (const t of turrets) {
+            const totalH = t.h + 1.3;
+            this.addCyl(group, 1.54 * scale, 1.82 * scale, totalH * scale, 12, t.x * scale, (totalH * 0.5 - 1.3) * scale, t.z * scale, stoneLight, 'plaster');
+            this.addCyl(group, 1.86 * scale, 1.94 * scale, 0.9 * scale, 12, t.x * scale, 0.1 * scale, t.z * scale, stoneDark, 'plaster');
+            this.addCyl(group, 1.72 * scale, 1.58 * scale, 0.42 * scale, 12, t.x * scale, (t.h - 0.18) * scale, t.z * scale, stoneDark, 'plaster');
+            // Ok mazgalı yarıkları
+            const signZ = t.z >= 0 ? 1 : -1;
+            const signX = t.x >= 0 ? 1 : -1;
+            this.addBox(group, 0.18 * scale, 0.95 * scale, 0.12 * scale, t.x * scale, 3.6 * scale, (t.z + signZ * 1.62) * scale, 0x1e2226);
+            this.addBox(group, 0.12 * scale, 0.95 * scale, 0.18 * scale, (t.x + signX * 1.62) * scale, 3.6 * scale, t.z * scale, 0x1e2226);
+
+            if (t.roof) {
+              // Yüksek konik arduvaz kale çatısı + dalgalanan uzun bayrak
+              this.addCone(group, 2.08 * scale, 2.85 * scale, 12, t.x * scale, (t.h + 1.42) * scale, t.z * scale, slate, 'roof');
+              this.addCyl(group, 0.06 * scale, 0.09 * scale, 2.9 * scale, 6, t.x * scale, (t.h + 3.95) * scale, t.z * scale, iron, 'metal');
+              const pennant = this.addBox(group, 2.35 * scale, 0.68 * scale, 0.04 * scale, (t.x + 1.18) * scale, (t.h + 4.92) * scale, t.z * scale, teamTint, 'fabric');
+              pennant.castShadow = false;
+            } else {
+              // Ön burç üstü taş siper dişleri + asılı dikey duvar sancağı
+              for (let i = 0; i < 6; i++) {
+                const a = (i / 6) * Math.PI * 2;
+                this.addBox(
+                  group,
+                  0.62 * scale,
+                  0.78 * scale,
+                  0.38 * scale,
+                  (t.x + Math.cos(a) * 1.54) * scale,
+                  (t.h + 0.4) * scale,
+                  (t.z + Math.sin(a) * 1.54) * scale,
+                  stoneMid,
+                  'plaster',
+                  -a + Math.PI / 2,
+                );
+              }
+              const frontTapestry = this.addBox(group, 0.95 * scale, 2.3 * scale, 0.05 * scale, t.x * scale, 3.15 * scale, (t.z + 1.72) * scale, teamTint, 'fabric');
+              frontTapestry.castShadow = false;
+              this.addBox(group, 1.12 * scale, 0.09 * scale, 0.09 * scale, t.x * scale, 4.32 * scale, (t.z + 1.72) * scale, iron, 'metal');
+            }
+          }
+          break;
+        }
         case 'bunker': {
           // Tahkimatlı askeri beton korugan & komuta binası
           this.addBox(group, 7.4 * scale, 3.2 * scale, 6.2 * scale, 0, 1.6 * scale, 0, 0x8a8a80, 'plaster');
@@ -2092,110 +2209,123 @@ export class World {
   }
 
   buildZoneVisuals() {
-    const postGeo = scaleGeometryUv(new THREE.CylinderGeometry(0.14, 0.18, 1.8, 6), 1, 1.1);
-    const postMat = this.material(0x3a4043, 'metal');
-    const padGeo = new THREE.CylinderGeometry(3.8, 4.2, 0.24, 28);
-    {
-      // Kaide üst yüzü düzlemsel UV ile sıva dokusuna eşlenir.
-      const p = padGeo.attributes.position;
-      const u = padGeo.attributes.uv;
-      for (let i = 0; i < p.count; i++) u.setXY(i, p.getX(i) / 2.0 + 0.5, p.getZ(i) / 2.0 + 0.5);
+    const stonePostGeo = scaleGeometryUv(new THREE.CylinderGeometry(0.28, 0.36, 2.2, 8), 1.4, 1.3);
+    const stoneCapGeo = scaleGeometryUv(new THREE.BoxGeometry(0.84, 0.24, 0.84), 0.8, 0.8);
+    const postMat = this.material(0x9a9282, 'plaster');
+    const padGeo = new THREE.CylinderGeometry(4.2, 4.9, 0.46, 8);
+    const padTopGeo = new THREE.CylinderGeometry(3.4, 3.7, 0.22, 8);
+    for (const pg of [padGeo, padTopGeo]) {
+      const p = pg.attributes.position;
+      const u = pg.attributes.uv;
+      for (let i = 0; i < p.count; i++) u.setXY(i, p.getX(i) / 2.2 + 0.5, p.getZ(i) / 2.2 + 0.5);
     }
+    const stoneBaseMat = this.material(0x7c7568, 'plaster');
+    const stoneRimMat = this.material(0xa49b8b, 'plaster');
+    const poleMat = this.material(0x4b3b2c, 'wood');
+    const finialMat = this.material(0xe8be5a, null, { metalness: 0.7, roughness: 0.3 });
+
     for (const zone of ZONES) {
       const group = new THREE.Group();
       group.position.set(zone.x, zone.y, zone.z);
       const ownerColor = zone.team ? TEAMS[zone.team].color : 0xd7dee2;
-      const flagColor = zone.team ? TEAMS[zone.team].color : 0xd7dee2;
+      const flagColor = zone.team ? TEAMS[zone.team].color : 0xe6dfd0;
 
-      // Üs Merkez Komuta Platformu (Beton Kaide + Taktik Halka)
-      const pad = new THREE.Mesh(padGeo, this.material(0x666b6c, 'plaster'));
-      pad.position.y = 0.12;
+      // Kale tipi kademeli taş bayrak kaidesi + takım halkası
+      const pad = new THREE.Mesh(padGeo, stoneBaseMat);
+      pad.position.y = 0.2;
       pad.receiveShadow = true;
       pad.castShadow = true;
       group.add(pad);
+      const padTop = new THREE.Mesh(padTopGeo, stoneRimMat);
+      padTop.position.y = 0.52;
+      padTop.receiveShadow = true;
+      padTop.castShadow = true;
+      group.add(padTop);
 
       const padRingMat = new THREE.MeshBasicMaterial({
         color: ownerColor,
         side: THREE.DoubleSide,
       });
-      const padRing = new THREE.Mesh(new THREE.RingGeometry(2.9, 3.4, 32), padRingMat);
+      const padRing = new THREE.Mesh(new THREE.RingGeometry(2.65, 3.25, 32), padRingMat);
       padRing.rotation.x = -Math.PI / 2;
-      padRing.position.y = 0.25;
+      padRing.position.y = 0.64;
       group.add(padRing);
 
-      // Ele geçirme sınırı halkası (Daha belirgin çift çizgi + 8 taktik sınır direği)
+      // Ele geçirme sınırı halkası
       const ringMat = new THREE.MeshBasicMaterial({
         color: ownerColor,
         transparent: true,
-        opacity: 0.62,
+        opacity: 0.66,
         side: THREE.DoubleSide,
         depthWrite: false,
       });
-      const ring = new THREE.Mesh(new THREE.RingGeometry(zone.captureRadius - 1.35, zone.captureRadius, 80), ringMat);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(zone.captureRadius - 1.45, zone.captureRadius, 80), ringMat);
       ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.12;
+      ring.position.y = 0.14;
       ring.renderOrder = 3;
       group.add(ring);
 
       const innerMat = new THREE.MeshBasicMaterial({
         color: ownerColor,
         transparent: true,
-        opacity: 0.08,
+        opacity: 0.085,
         side: THREE.DoubleSide,
         depthWrite: false,
       });
-      const inner = new THREE.Mesh(new THREE.CircleGeometry(zone.captureRadius - 1.4, 64), innerMat);
+      const inner = new THREE.Mesh(new THREE.CircleGeometry(zone.captureRadius - 1.5, 64), innerMat);
       inner.rotation.x = -Math.PI / 2;
-      inner.position.y = 0.08;
+      inner.position.y = 0.09;
       inner.renderOrder = 3;
       group.add(inner);
 
-      // Üs çevresinde 8 adet taktik sınır işaret direği — bölge başına 2 birleştirilmiş mesh (112 -> 14 draw call)
+      // 8 kale stili taş sınır babası + tepe takım işareti (bölge başına 2 birleştirilmiş mesh)
       const postParts = [];
       const beaconParts = [];
-      const beaconBaseGeo = new THREE.BoxGeometry(0.34, 0.34, 0.34);
+      const beaconBaseGeo = new THREE.BoxGeometry(0.48, 0.52, 0.48);
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * Math.PI * 2;
         const px = Math.cos(a) * zone.captureRadius;
         const pz = Math.sin(a) * zone.captureRadius;
         const py = heightAt(zone.x + px, zone.z + pz) - zone.y;
-        const pg = postGeo.clone();
-        pg.translate(px, py + 0.9, pz);
+        const pg = stonePostGeo.clone();
+        pg.translate(px, py + 1.0, pz);
         postParts.push(pg);
+        const cg = stoneCapGeo.clone();
+        cg.translate(px, py + 2.18, pz);
+        postParts.push(cg);
         const bg = beaconBaseGeo.clone();
-        bg.translate(px, py + 1.9, pz);
+        bg.translate(px, py + 2.58, pz);
         beaconParts.push(bg);
       }
       beaconBaseGeo.dispose();
       const postsMesh = new THREE.Mesh(mergeNonIndexedGeometries(postParts), postMat);
       postsMesh.castShadow = true;
+      postsMesh.receiveShadow = true;
       group.add(postsMesh);
       const beaconsMesh = new THREE.Mesh(mergeNonIndexedGeometries(beaconParts), padRingMat);
       group.add(beaconsMesh);
       for (const g of postParts) g.dispose();
       for (const g of beaconParts) g.dispose();
 
-      // Yüksek Askeri Bayrak Direği (10.5m) — temiz boyalı galvaniz çelik (pas dokusu uzamasın)
+      // Görkemli 16m bayrak direği (uzaktan kolayca okunan savaş sancağı direği)
       const pole = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.11, 0.16, 10.5, 12),
-        this.material(0xd6d9dc, null, { metalness: 0.52, roughness: 0.36 }),
+        new THREE.CylinderGeometry(0.14, 0.24, 16.0, 10),
+        poleMat,
       );
-      pole.position.y = 5.25;
+      pole.position.y = 8.4;
       pole.castShadow = true;
       group.add(pole);
-      const knob = new THREE.Mesh(new THREE.SphereGeometry(0.26, 10, 8), this.material(0xe8be5a, null, { metalness: 0.65, roughness: 0.35 }));
-      knob.position.y = 10.6;
+      const knob = new THREE.Mesh(new THREE.SphereGeometry(0.36, 10, 8), finialMat);
+      knob.position.y = 16.55;
       knob.castShadow = true;
       group.add(knob);
 
-      // Büyük ve Canlı Üs Bayrağı (4.2m x 2.3m) — dokuma kumaş PBR seti
-      // Her bölge kendi bayrak materyaline sahip; setZoneOwner rengi yerinde
-      // değiştirdiğinde diğer (nötr) bölgelerin bayrakları etkilenmez.
+      // Dev Yüksek Görünürlüklü Savaş Sancağı (6.6m x 3.5m) — 300m+ mesafeden okunur
       const flagMat = this.pbrMaterial('fabric', { color: flagColor, side: THREE.DoubleSide, uniqueKey: `zone:${zone.id}` });
-      const flagGeo = new THREE.PlaneGeometry(4.2, 2.3, 14, 6);
-      scaleGeometryUv(flagGeo, 7, 3.83);
+      const flagGeo = new THREE.PlaneGeometry(6.6, 3.5, 14, 6);
+      scaleGeometryUv(flagGeo, 9, 4.8);
       const flag = new THREE.Mesh(flagGeo, flagMat);
-      flag.position.set(2.1, 9.1, 0);
+      flag.position.set(3.3, 14.3, 0);
       flag.castShadow = true;
       const flagBase = new Float32Array(flagGeo.attributes.position.array);
       const flagGroup = new THREE.Group();
@@ -2207,13 +2337,13 @@ export class World {
       const beamMat = new THREE.MeshBasicMaterial({
         color: ownerColor,
         transparent: true,
-        opacity: 0.065,
+        opacity: 0.075,
         side: THREE.DoubleSide,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
-      const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 5.2, 38, 16, 1, true), beamMat);
-      beam.position.y = 19;
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 5.6, 46, 16, 1, true), beamMat);
+      beam.position.y = 23;
       beam.renderOrder = 3;
       group.add(beam);
 
@@ -2241,8 +2371,8 @@ export class World {
       tex.colorSpace = THREE.SRGBColorSpace;
       const spriteMat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
       const sprite = new THREE.Sprite(spriteMat);
-      sprite.position.y = 12.4;
-      sprite.scale.set(8.8, 2.45, 1);
+      sprite.position.y = 18.4;
+      sprite.scale.set(9.6, 2.7, 1);
       sprite.renderOrder = 3;
       group.add(sprite);
 
@@ -2254,6 +2384,10 @@ export class World {
       });
       this.zoneOwners.set(zone.id, zone.team);
     }
+    stonePostGeo.dispose();
+    stoneCapGeo.dispose();
+    padGeo.dispose();
+    padTopGeo.dispose();
   }
 
   setZoneOwner(id, owner) {
@@ -2376,7 +2510,7 @@ export class World {
     this.flagTimer = (this.flagTimer || 0) + dt;
     const animateFlags = this.flagTimer >= 0.05;
     if (animateFlags) this.flagTimer = 0;
-    const maxFlagDistSq = this.quality === 'low' ? 110 * 110 : 185 * 185;
+    const maxFlagDistSq = this.quality === 'low' ? 160 * 160 : 280 * 280;
     for (const v of this.zoneVisuals.values()) {
       const dx = v.group.position.x - camera.position.x;
       const dz = v.group.position.z - camera.position.z;
@@ -2389,7 +2523,7 @@ export class World {
         v.sprite.visible = fade > 0.02;
       }
       if (v.beamMat) {
-        const beamOp = 0.065 * clamp((dist - 16) / 16, 0, 1);
+        const beamOp = 0.075 * clamp((dist - 16) / 16, 0, 1);
         v.beamMat.opacity = beamOp;
         v.beam.visible = beamOp > 0.002;
       }
@@ -2399,9 +2533,9 @@ export class World {
       for (let i = 0; i < pos.count; i++) {
         const bx = v.flagBase[i * 3];
         const by = v.flagBase[i * 3 + 1];
-        const t = (bx + 2.1) / 4.2;
-        pos.setZ(i, Math.sin(bx * 3.2 + this.time * 4.5 + by * 0.8 + phase) * 0.22 * t);
-        pos.setY(i, by + Math.sin(bx * 1.5 + this.time * 2.2 + phase * 0.6) * 0.06 * t);
+        const t = (bx + 3.3) / 6.6;
+        pos.setZ(i, Math.sin(bx * 2.1 + this.time * 4.4 + by * 0.6 + phase) * 0.36 * t);
+        pos.setY(i, by + Math.sin(bx * 1.1 + this.time * 2.1 + phase * 0.6) * 0.1 * t);
       }
       pos.needsUpdate = true;
     }

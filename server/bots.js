@@ -278,14 +278,29 @@ function needsObjective(game, bot, now) {
   return false;
 }
 
+const FRONTLINE_PRIORITY = {
+  hill: 150,     // Merkez tepe taş kalesi: en yoğun kuşatma noktası
+  village: 120,  // Balıkçı köyü: yakın mesafe çatışma merkezi
+  farm: 115,     // Eski çiftlik: merkez koridoru
+  harbor: 85,    // Güney limanı: kıyı çıkarma cephesi
+  lighthouse: 30,
+};
+
 function chooseObjective(game, bot, now) {
   const zoneState = new Map(game.zones.map((z) => [z.id, z]));
   const defs = ZONES;
   const enemyTeam = bot.team === 'red' ? 'blue' : 'red';
-  bot.objectiveUntil = now + 7000 + Math.random() * 3000;
+  bot.objectiveUntil = now + 6000 + Math.random() * 2800;
   if (bot.telemetry) bot.telemetry.objectiveSwitches++;
 
-  // Kendi bölgemiz (özellikle HQ) saldırı altındaysa önce onu savun.
+  // Takım içi hedef sayacı: tek başına dağılmak yerine 3-5 kişilik dalgalar halinde cepheye yüklen.
+  const allyHeading = Object.create(null);
+  for (const other of game.players.values()) {
+    if (other.id === bot.id || !other.alive || other.team !== bot.team || !other.goalZone) continue;
+    allyHeading[other.goalZone] = (allyHeading[other.goalZone] || 0) + 1;
+  }
+
+  // Kendi bölgemiz (özellikle HQ veya merkez tepe kalesi) saldırı altındaysa önce onu savun.
   let defend = null;
   let defendScore = Infinity;
   for (const def of defs) {
@@ -294,15 +309,18 @@ function chooseObjective(game, bot, now) {
     const threatened = (st.counts[enemyTeam] || 0) > 0 || st.capturingTeam === enemyTeam || st.progress > 0;
     if (!threatened) continue;
     const d = dist2d(bot.x, bot.z, def.x, def.z);
-    // İlerlemesi %30'u geçen baskın 220 m, kendi HQ'si 280 m daha yakın sayılır.
-    const range = def.type === 'hq' ? 420 : 320;
-    let score = d - (st.progress > 30 ? 220 : 0) - (def.type === 'hq' ? 280 : 0);
+    // İlerlemesi %25'i geçen baskın, merkez kale ve kendi HQ önceliklidir.
+    const range = def.type === 'hq' ? 460 : 380;
+    let score = d
+      - (st.progress > 25 ? 240 : 0)
+      - (st.contested ? 180 : 0)
+      - (def.type === 'hq' ? 300 : (FRONTLINE_PRIORITY[def.id] || 0) * 0.7);
     if (d < range && score < defendScore) {
       defendScore = score;
       defend = def;
     }
   }
-  if (defend && Math.random() < 0.8) {
+  if (defend && Math.random() < 0.85) {
     bot.goalZone = defend.id;
     bot.goalDefense = true;
     bot.goal = randomGroundPoint(defend.x, defend.z, defend.captureRadius * 0.45);
@@ -316,12 +334,17 @@ function chooseObjective(game, bot, now) {
     if (!st || st.owner === bot.team) continue;
     if (def.type === 'hq' && def.team !== bot.team && ownedNonHq < MATCH.hqCaptureMinZones) continue;
     const d = dist2d(bot.x, bot.z, def.x, def.z);
-    const progressBonus = st.progress > 0 ? st.progress * 1.4 : 0;
-    let weight = d - progressBonus + Math.random() * 140;
+    const allies = allyHeading[def.id] || 0;
+    const progressBonus = st.progress > 0 ? st.progress * 1.9 : 0;
+    const contestBonus = st.contested ? 210 : 0;
+    const frontBonus = FRONTLINE_PRIORITY[def.id] || 0;
+    // 1..4 dostun ilerlediği hedefe katıl (manga uyumu); 5+ bot birikince diğer cepheleri aç ki 2-3 sıcak çatışma aynı anda sürsün.
+    const squadBonus = allies > 0 && allies <= 4 ? 95 : allies >= 5 ? -180 - (allies - 5) * 60 : 0;
+    let weight = d - progressBonus - contestBonus - frontBonus - squadBonus + Math.random() * 85;
     // Kaybedilmiş kendi HQ'sini geri alma en yüksek ağırlıktır.
     const lostOwnHq = def.type === 'hq' && def.team === bot.team;
-    if (lostOwnHq) weight -= 600;
-    else if (def.type === 'hq') weight -= 80;
+    if (lostOwnHq) weight -= 650;
+    else if (def.type === 'hq') weight -= 120;
     candidates.push({ def, weight });
   }
   if (candidates.length) {

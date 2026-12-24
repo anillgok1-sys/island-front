@@ -19,6 +19,27 @@ const MAT = {
   red: new THREE.MeshStandardMaterial({ color: 0xb23b32, emissive: 0x5a0f0a, emissiveIntensity: 0.4 }),
 };
 
+const SAIL_COLORS = {
+  red: 0xd43b34,
+  blue: 0x2b6ad9,
+  neutral: 0xe8dfc8,
+};
+
+const SAIL_MATS = {
+  red: new THREE.MeshStandardMaterial({ color: SAIL_COLORS.red, roughness: 0.88, side: THREE.DoubleSide }),
+  blue: new THREE.MeshStandardMaterial({ color: SAIL_COLORS.blue, roughness: 0.88, side: THREE.DoubleSide }),
+  neutral: new THREE.MeshStandardMaterial({ color: SAIL_COLORS.neutral, roughness: 0.9, side: THREE.DoubleSide }),
+};
+
+const LOCAL_SAIL_MAT = new THREE.MeshStandardMaterial({
+  color: SAIL_COLORS.neutral,
+  roughness: 0.9,
+  side: THREE.DoubleSide,
+  transparent: true,
+  opacity: 0.36,
+  depthWrite: false,
+});
+
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 const WHEEL_GEO = new THREE.CylinderGeometry(0.3, 0.3, 0.18, 12);
 WHEEL_GEO.rotateZ(Math.PI / 2);
@@ -26,6 +47,75 @@ const HUB_GEO = new THREE.CylinderGeometry(0.1, 0.1, 0.2, 8);
 HUB_GEO.rotateZ(Math.PI / 2);
 const STEER_GEO = new THREE.TorusGeometry(0.22, 0.04, 6, 12);
 const ANCHOR_GEO = new THREE.TorusGeometry(0.18, 0.04, 5, 8);
+const MAST_GEO = new THREE.CylinderGeometry(0.085, 0.145, 7.85, 8);
+const CANNON_GEO = new THREE.CylinderGeometry(0.075, 0.115, 1.35, 8);
+CANNON_GEO.rotateX(Math.PI / 2);
+const BOWSPRIT_GEO = new THREE.CylinderGeometry(0.06, 0.125, 2.75, 7);
+BOWSPRIT_GEO.rotateX(Math.PI / 2);
+
+function createShipSailRigGeo() {
+  const parts = [];
+  // Büyük şişkin kare yelken (güverte görüş hattının üstünde: y=3.65..6.85)
+  const sq = new THREE.PlaneGeometry(4.2, 3.1, 8, 5);
+  const pos = sq.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const nx = x / 2.1;
+    const ny = y / 1.55;
+    const belly = Math.max(0, 1 - ny * ny * 0.85) * (0.72 - Math.abs(nx) * 0.22);
+    pos.setZ(i, belly);
+  }
+  sq.translate(0, 5.25, -0.32);
+  parts.push(sq.toNonIndexed());
+  sq.dispose();
+
+  // Pruva civadrası üçgen flok yelkeni
+  const jib = new THREE.BufferGeometry();
+  const jibVerts = new Float32Array([
+    0, 6.75, -0.35,
+    0, 2.15, 4.35,
+    0, 2.85, 1.35,
+  ]);
+  jib.setAttribute('position', new THREE.BufferAttribute(jibVerts, 3));
+  jib.computeVertexNormals();
+  parts.push(jib);
+
+  // Direk tepesi uzun savaş flaması (kıç yönüne dalgalı)
+  const pen = new THREE.PlaneGeometry(2.6, 0.62, 6, 1);
+  const pp = pen.attributes.position;
+  for (let i = 0; i < pp.count; i++) {
+    const px = pp.getX(i);
+    const py = pp.getY(i);
+    const t = (px + 1.3) / 2.6;
+    pp.setY(i, py * (1 - t * 0.58));
+    pp.setZ(i, Math.sin(t * Math.PI * 1.8) * 0.14 * t);
+  }
+  pen.rotateY(Math.PI / 2);
+  pen.translate(0, 8.18, -1.68);
+  parts.push(pen.toNonIndexed());
+  pen.dispose();
+
+  let total = 0;
+  for (const p of parts) total += p.attributes.position.count;
+  const outPos = new Float32Array(total * 3);
+  const outNor = new Float32Array(total * 3);
+  let off = 0;
+  for (const p of parts) {
+    p.computeVertexNormals();
+    outPos.set(p.attributes.position.array, off * 3);
+    outNor.set(p.attributes.normal.array, off * 3);
+    off += p.attributes.position.count;
+    p.dispose();
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(outNor, 3));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+const SHIP_SAIL_GEO = createShipSailRigGeo();
 
 const _desiredVec = new THREE.Vector3();
 const _lookVec = new THREE.Vector3();
@@ -140,66 +230,112 @@ function scooterModel(v) {
   return { group: g, wheels: [wheelF, wheelB], bodyMat };
 }
 
-function boatModel() {
+function boatModel(team = null) {
   const g = new THREE.Group();
-  // 3 Kişilik Özel Kuvvetler RHIB Hücum Botu
-  box(2.15, 0.52, 4.9, 0, 0.28, 0, MAT.hull, g);
-  // Şişme yan tüpler (pontoons)
-  box(0.36, 0.44, 4.7, -1.12, 0.52, 0.05, MAT.dark, g);
-  box(0.36, 0.44, 4.7, 1.12, 0.52, 0.05, MAT.dark, g);
-  box(2.4, 0.58, 1.5, 0, 0.6, -1.7, MAT.hull, g);
-  // Pruva (V-burun)
-  const bowL = box(0.95, 0.52, 2.2, -0.64, 0.38, 2.45, MAT.dark, g);
-  bowL.rotation.y = -0.48;
-  const bowR = box(0.95, 0.52, 2.2, 0.64, 0.38, 2.45, MAT.dark, g);
-  bowR.rotation.y = 0.48;
-  const bowLTop = box(0.9, 0.55, 1.5, -0.6, 0.64, 2.15, MAT.trim, g);
-  bowLTop.rotation.y = -0.48;
-  const bowRTop = box(0.9, 0.55, 1.5, 0.6, 0.64, 2.15, MAT.trim, g);
-  bowRTop.rotation.y = 0.48;
-  // İç güverte
-  box(1.75, 0.08, 4.1, 0, 0.56, 0.0, MAT.wood, g);
-  box(2.1, 0.36, 0.24, 0, 0.74, 2.5, MAT.trim, g);
-  // 3 Taktik Koltuk:
-  // Seat 0 (Orta Sürücü / Dümen): z = 0.35
-  box(0.75, 0.24, 0.65, 0, 0.76, 0.35, MAT.seat, g);
-  box(0.75, 0.52, 0.16, 0, 1.02, 0.04, MAT.seat, g);
-  // Seat 1 (Ön Pruva Nişancısı): z = 1.55
-  box(0.85, 0.24, 0.6, 0, 0.78, 1.55, MAT.seat, g);
-  // Seat 2 (Arka Kıç Nişancısı): z = -1.25
-  box(1.35, 0.24, 0.6, 0, 0.8, -1.25, MAT.seat, g);
-  box(1.35, 0.55, 0.18, 0, 1.06, -1.52, MAT.seat, g);
-  // Dümen konsolu (z = 0.95)
-  box(0.76, 0.42, 0.42, 0, 0.88, 0.92, MAT.dark, g);
-  box(0.08, 0.35, 0.08, 0, 1.16, 0.86, MAT.metal, g);
-  const wheel = new THREE.Mesh(STEER_GEO, MAT.dark);
-  wheel.position.set(0, 1.32, 0.8);
-  wheel.rotation.x = 1.1;
-  g.add(wheel);
-  // Ön cam
-  const shield = box(1.35, 0.52, 0.05, 0, 1.34, 1.12, MAT.glass, g);
-  shield.rotation.x = -0.28;
-  // Arka radar kemeri (Tactical Rollbar) ve fener
-  box(0.1, 1.35, 0.1, -1.06, 1.25, -1.85, MAT.metal, g);
-  box(0.1, 1.35, 0.1, 1.06, 1.25, -1.85, MAT.metal, g);
-  box(2.22, 0.1, 0.14, 0, 1.9, -1.85, MAT.metal, g);
-  box(0.28, 0.12, 0.14, 0, 2.02, -1.85, MAT.light, g);
-  // Korkuluklar
-  for (const x of [-1.06, 1.06]) {
-    box(0.06, 0.52, 0.06, x, 1.02, 1.8, MAT.metal, g);
-    box(0.06, 0.52, 0.06, x, 1.02, -1.1, MAT.metal, g);
-    box(0.05, 0.05, 3.0, x, 1.28, 0.35, MAT.metal, g);
+  // Redcoats tarzı 3 kişilik Savaş Şalupası / Hücum Kalyonu (tam koltuk & yarıçap uyumlu)
+  // Ahşap kaplamalı karina + koyu demir kuşaklı gövde + krem borda şeridi
+  box(2.35, 0.54, 5.1, 0, 0.28, -0.05, MAT.wood, g);
+  box(2.58, 0.24, 5.05, 0, 0.56, -0.08, MAT.hull, g);
+  box(2.64, 0.16, 4.95, 0, 0.34, -0.08, MAT.dark, g);
+  box(2.66, 0.1, 4.9, 0, 0.72, -0.1, MAT.trim, g);
+  // Yan küpeşte bordaları
+  box(0.22, 0.46, 4.65, -1.24, 0.86, -0.08, MAT.wood, g);
+  box(0.22, 0.46, 4.65, 1.24, 0.86, -0.08, MAT.wood, g);
+  // Yükseltilmiş kıç kasara (stern transom)
+  box(2.58, 0.82, 1.15, 0, 0.74, -2.28, MAT.wood, g);
+  box(2.64, 0.16, 1.2, 0, 1.18, -2.28, MAT.trim, g);
+  box(2.45, 0.26, 0.14, 0, 1.38, -2.8, MAT.wood, g);
+  // Bordalarda 4 küçük top kapağı / namlu çıkıntısı (ikonik savaş gemisi silüeti)
+  for (const sx of [-1.42, 1.42]) {
+    for (const sz of [-0.95, 0.85]) {
+      box(0.28, 0.14, 0.14, sx, 0.86, sz, MAT.metal, g);
+    }
   }
-  // Çift dıştan takma motor
-  box(0.44, 0.68, 0.52, -0.38, 0.66, -2.52, MAT.dark, g);
-  box(0.44, 0.68, 0.52, 0.38, 0.66, -2.52, MAT.dark, g);
-  box(0.24, 0.14, 0.08, 0, 0.96, -2.48, MAT.red, g);
-  // Pruva halkası
+  // V-pruva ve sivri baş bodoslama
+  const bowL = box(0.95, 0.68, 2.25, -0.68, 0.52, 2.48, MAT.wood, g);
+  bowL.rotation.y = -0.48;
+  const bowR = box(0.95, 0.68, 2.25, 0.68, 0.52, 2.48, MAT.wood, g);
+  bowR.rotation.y = 0.48;
+  const bowLTrim = box(0.96, 0.14, 2.1, -0.7, 0.84, 2.46, MAT.trim, g);
+  bowLTrim.rotation.y = -0.48;
+  const bowRTrim = box(0.96, 0.14, 2.1, 0.7, 0.84, 2.46, MAT.trim, g);
+  bowRTrim.rotation.y = 0.48;
+  // Baş civadra direği (bowsprit)
+  const bowsprit = new THREE.Mesh(BOWSPRIT_GEO, MAT.wood);
+  bowsprit.position.set(0, 1.48, 3.35);
+  bowsprit.rotation.x = -0.34;
+  bowsprit.castShadow = true;
+  g.add(bowsprit);
+
+  // İç ahşap güverte
+  box(2.1, 0.08, 4.45, 0, 0.56, 0.02, MAT.wood, g);
+  box(2.1, 0.18, 0.4, 0, 0.88, 2.38, MAT.wood, g);
+
+  // 3 Taktik Koltuk (SEAT_ANCHORS.boat ile birebir hizalı):
+  // Seat 0 (Orta Sürücü / Dümen): z = 0.35
+  box(0.84, 0.22, 0.64, 0, 0.76, 0.35, MAT.seat, g);
+  box(0.84, 0.44, 0.14, 0, 0.98, 0.04, MAT.seat, g);
+  // Seat 1 (Ön Pruva Nişancısı): z = 1.55
+  box(0.95, 0.22, 0.58, 0, 0.78, 1.55, MAT.seat, g);
+  // Seat 2 (Arka Kıç Nişancısı): z = -1.25
+  box(1.48, 0.22, 0.6, 0, 0.8, -1.25, MAT.seat, g);
+  box(1.48, 0.48, 0.16, 0, 1.04, -1.52, MAT.seat, g);
+
+  // Dümen konsolu & gemici dümen simidi (z = 0.88)
+  box(0.68, 0.46, 0.34, 0, 0.88, 0.9, MAT.wood, g);
+  box(0.08, 0.38, 0.08, 0, 1.18, 0.84, MAT.metal, g);
+  const wheel = new THREE.Mesh(STEER_GEO, MAT.dark);
+  wheel.position.set(0, 1.34, 0.78);
+  wheel.rotation.x = 1.12;
+  g.add(wheel);
+
+  // Pruva pirinç/bronz döner top namlusu silüeti
+  box(0.32, 0.36, 0.34, 0, 1.14, 2.72, MAT.dark, g);
+  const cannon = new THREE.Mesh(CANNON_GEO, MAT.metal);
+  cannon.position.set(0, 1.38, 3.05);
+  cannon.castShadow = true;
+  g.add(cannon);
+
+  // Kıç korkuluk & denizci feneri
+  box(0.08, 0.56, 0.08, -1.12, 1.48, -2.72, MAT.metal, g);
+  box(0.08, 0.56, 0.08, 1.12, 1.48, -2.72, MAT.metal, g);
+  box(0.24, 0.28, 0.24, 0, 1.66, -2.8, MAT.light, g);
+
+  // Yan küpeşte tırabzanları
+  for (const x of [-1.24, 1.24]) {
+    box(0.06, 0.38, 0.06, x, 1.2, 1.65, MAT.dark, g);
+    box(0.06, 0.38, 0.06, x, 1.2, -0.95, MAT.dark, g);
+    box(0.06, 0.06, 3.1, x, 1.38, 0.35, MAT.wood, g);
+  }
+
+  // Ana ahşap direk (sürücünün hemen arkasında z = -0.35: ön görüş tamamen açık!)
+  const mast = new THREE.Mesh(MAST_GEO, MAT.wood);
+  mast.position.set(0, 4.48, -0.38);
+  mast.castShadow = true;
+  g.add(mast);
+  // Alt ve üst seren direkleri (yardarms)
+  box(4.65, 0.14, 0.14, 0, 6.82, -0.26, MAT.wood, g);
+  box(4.45, 0.12, 0.12, 0, 3.68, -0.26, MAT.wood, g);
+  // Çarmıh / gergi halatları
+  for (const sx of [-1.22, 1.22]) {
+    const stay = box(0.045, 6.3, 0.045, sx * 0.5, 3.85, -0.38, MAT.dark, g);
+    stay.rotation.z = sx > 0 ? 0.19 : -0.19;
+  }
+
+  // Pruva demir halkası
   const anchor = new THREE.Mesh(ANCHOR_GEO, MAT.metal);
-  anchor.position.set(0, 0.52, 2.95);
+  anchor.position.set(0, 0.72, 3.05);
   anchor.rotation.x = Math.PI / 2;
   g.add(anchor);
-  return { group: g, wheels: [], bodyMat: null };
+
+  // Dinamik takım renkli yelken & flama (mergeStaticVehicleMeshes dışında tek mesh = 1 DC!)
+  const sailMat = SAIL_MATS[team === 'red' ? 'red' : team === 'blue' ? 'blue' : 'neutral'];
+  const sailMesh = new THREE.Mesh(SHIP_SAIL_GEO, sailMat);
+  sailMesh.castShadow = true;
+  sailMesh.receiveShadow = false;
+  g.add(sailMesh);
+
+  return { group: g, wheels: [], bodyMat: null, sailMesh };
 }
 
 function lerpAngle(a, b, t) {
@@ -252,11 +388,14 @@ export class VehicleSystem {
   }
 
   create(v) {
-    const built = v.type === 'boat' ? boatModel() : scooterModel(v);
+    const team = v.team === 'red' || v.team === 'blue' ? v.team : null;
+    const built = v.type === 'boat' ? boatModel(team) : scooterModel(v);
     const group = built.group;
     const skipMerge = new Set(built.wheels);
+    if (built.sailMesh) skipMerge.add(built.sailMesh);
     const mergedMeshes = mergeStaticVehicleMeshes(group, skipMerge);
     const shadowMeshes = [...mergedMeshes, ...built.wheels];
+    if (built.sailMesh) shadowMeshes.push(built.sailMesh);
     group.position.set(v.x, v.y, v.z);
     group.rotation.order = 'YXZ';
     group.rotation.y = v.ry;
@@ -266,6 +405,8 @@ export class VehicleSystem {
       type: v.type,
       group,
       wheels: built.wheels,
+      sailMesh: built.sailMesh || null,
+      team,
       shadowMeshes,
       bodyMat: built.bodyMat || null,
       speed: v.speed || 0,
@@ -287,12 +428,23 @@ export class VehicleSystem {
       smoothRz: 0,
     };
     model.seatAnchor = (seat = 0) => seatAnchorLocal(model.type, seat);
-    // Yalnızca opak metal araç parçaları SSR maskesine girer (lastik, koltuk, ahşap ve şeffaf cam değil).
+    // Yalnızca opak metal araç parçaları SSR maskesine girer (lastik, koltuk, ahşap ve yelken değil).
     for (const o of mergedMeshes) {
       if (o.material === MAT.metal) markReflective(o);
     }
     this.models.set(v.id, model);
     return model;
+  }
+
+  _applyBoatSail(m) {
+    if (!m.sailMesh) return;
+    const key = m.team === 'red' ? 'red' : m.team === 'blue' ? 'blue' : 'neutral';
+    if (m.id === this.controlledId) {
+      LOCAL_SAIL_MAT.color.setHex(SAIL_COLORS[key]);
+      m.sailMesh.material = LOCAL_SAIL_MAT;
+    } else {
+      m.sailMesh.material = SAIL_MATS[key];
+    }
   }
 
   // Tekil araç olaylarında (vehState/entered/exited/vehCorrect) diğer tüm araçları
@@ -312,6 +464,11 @@ export class VehicleSystem {
     m.passenger2 = v.passenger2 || null;
     m.personal = !!v.personal;
     m.ownerId = v.ownerId || null;
+    const nextTeam = v.team === 'red' || v.team === 'blue' ? v.team : null;
+    if (m.team !== nextTeam) {
+      m.team = nextTeam;
+      this._applyBoatSail(m);
+    }
     if (m.id !== this.controlledId) {
       m.speed = v.speed || 0;
     }
@@ -328,7 +485,9 @@ export class VehicleSystem {
       if (!seen.has(id)) {
         this.scene.remove(m.group);
         for (const o of m.shadowMeshes || []) {
-          if (o.geometry && o.geometry !== WHEEL_GEO && o.geometry !== UNIT_BOX) o.geometry.dispose();
+          if (o.geometry && o.geometry !== WHEEL_GEO && o.geometry !== UNIT_BOX && o.geometry !== SHIP_SAIL_GEO) {
+            o.geometry.dispose();
+          }
         }
         if (m.bodyMat && m.bodyMat.dispose) m.bodyMat.dispose();
         this.models.delete(id);
@@ -378,15 +537,20 @@ export class VehicleSystem {
   }
 
   setControlled(id) {
+    const prev = this.controlledId ? this.models.get(this.controlledId) : null;
     this.controlledId = id;
+    if (prev) this._applyBoatSail(prev);
     this.camVehicleId = null;
     this.smoothPivotY = null;
     const m = this.models.get(id);
+    if (m) this._applyBoatSail(m);
     if (id) this.audio.startEngine(m ? m.type : 'scooter');
   }
 
   clearControlled() {
+    const prev = this.controlledId ? this.models.get(this.controlledId) : null;
     this.controlledId = null;
+    if (prev) this._applyBoatSail(prev);
     this.camVehicleId = null;
     this.smoothPivotY = null;
     this.audio.stopEngine();
@@ -641,8 +805,9 @@ export class VehicleSystem {
     this.time += dt;
     const controlled = this.controlledId ? this.models.get(this.controlledId) : null;
     const camPos = camera ? camera.position : null;
-    // Normal bakışta 260m, dürbün açıkken 650m culling (draw call ve iGPU ısınmasını ciddi azaltır).
-    const maxVisD2 = scoped ? 650 * 650 : 260 * 260;
+    // Normal bakışta scooter 260m, savaş gemileri 440m (yelkenler ufuktan okunsun), dürbün açıkken 650m.
+    const scooterMaxD2 = scoped ? 650 * 650 : 260 * 260;
+    const boatMaxD2 = scoped ? 650 * 650 : 440 * 440;
     for (const m of this.models.values()) {
       if (m === controlled && player && player.seat === 0) {
         m.group.visible = true;
@@ -665,7 +830,7 @@ export class VehicleSystem {
         const dx = m.group.position.x - camPos.x;
         const dz = m.group.position.z - camPos.z;
         const d2 = dx * dx + dz * dz;
-        m.group.visible = d2 < maxVisD2;
+        m.group.visible = d2 < (m.type === 'boat' ? boatMaxD2 : scooterMaxD2);
         const wantShadow = d2 < 90 * 90;
         if (m.shadowOn !== wantShadow) {
           m.shadowOn = wantShadow;
@@ -744,19 +909,21 @@ export class VehicleSystem {
     }
 
     const yaw = m.group.rotation.y;
-    const dist = m.type === 'boat' ? 11 : 6.5;
-    const height = m.type === 'boat' ? 4.8 : 3.1;
-    const pivotY = this.smoothPivotY + (m.type === 'boat' ? 1.7 : 1.2);
-    const desiredX = pos.x - Math.sin(yaw) * dist;
+    const isBoat = m.type === 'boat';
+    const dist = isBoat ? 13.5 : 6.5;
+    const height = isBoat ? 6.4 : 3.1;
+    const pivotY = this.smoothPivotY + (isBoat ? 1.8 : 1.2);
+    const sideOff = isBoat ? 2.2 : 0;
+    const desiredX = pos.x - Math.sin(yaw) * dist + Math.cos(yaw) * sideOff;
     const desiredY = this.smoothPivotY + height;
-    const desiredZ = pos.z - Math.cos(yaw) * dist;
+    const desiredZ = pos.z - Math.cos(yaw) * dist - Math.sin(yaw) * sideOff;
     const clipped = this._clipCamera(pos.x, pivotY, pos.z, desiredX, desiredY, desiredZ, dt);
     if (camera.position.distanceTo(clipped) > 30) camera.position.copy(clipped);
     else camera.position.lerp(clipped, 1 - Math.exp(-10 * dt));
     _lookVec.set(
-      pos.x + Math.sin(yaw) * 3.5,
+      pos.x + Math.sin(yaw) * (isBoat ? 5.5 : 3.5),
       pivotY,
-      pos.z + Math.cos(yaw) * 3.5,
+      pos.z + Math.cos(yaw) * (isBoat ? 5.5 : 3.5),
     );
     camera.lookAt(_lookVec);
     return true;

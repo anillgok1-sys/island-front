@@ -853,12 +853,17 @@ export class Game {
     if (pts) {
       this.hud.addWorldHitTags(pts, head, kill, blocked);
       if (!blocked) {
+        const hitDx = pts[0][0] - this.localPos.x;
+        const hitDy = pts[0][1] - (this.localPos.y + PLAYER.eyeHeight);
+        const hitDz = pts[0][2] - this.localPos.z;
+        const hitLen = Math.hypot(hitDx, hitDy, hitDz);
+        const hitDir = hitLen > 1e-3 ? [hitDx / hitLen, hitDy / hitLen, hitDz / hitLen] : null;
         if (kill) {
-          this.weapons.spawnKillBurst(pts[0], m.target || null);
+          this.weapons.spawnKillBurst(pts[0], m.target || null, hitDir);
         } else {
           const maxConfirm = Math.min(pts.length, 2);
           for (let i = 0; i < maxConfirm; i++) {
-            this.weapons.spawnBloodConfirm(pts[i], head);
+            this.weapons.spawnBloodConfirm(pts[i], head, hitDir);
           }
         }
       }
@@ -879,6 +884,10 @@ export class Game {
       if (p) srcPos = [p.x, p.y + 1.4, p.z];
     }
     this.hud.showDamage(m.amount, m.dir, this.yaw, srcPos, this.localPos);
+    // Ağır isabetlerde kısa süreli mikro kamera darbe tepkisi (koşuda sıfır bob korunur).
+    const flinch = clamp((m.amount || 10) / 38, 0.25, 1.0);
+    this.recoilPitch += 0.018 * flinch;
+    this.recoilYaw += (Math.random() < 0.5 ? -1 : 1) * 0.014 * flinch;
     this.audio.hurt();
   }
 
@@ -948,7 +957,14 @@ export class Game {
       const vy = victim.crouch ? 0.9 : 1.15;
       const dist = Math.hypot(victim.x - this.camera.position.x, victim.y + vy - this.camera.position.y, victim.z - this.camera.position.z);
       if (dist < 110) {
-        this.weapons.spawnKillBurst([victim.x, victim.y + vy, victim.z], m.victim);
+        let killDir = null;
+        if (killer) {
+          const dx = victim.x - killer.x;
+          const dz = victim.z - killer.z;
+          const len = Math.hypot(dx, dz);
+          if (len > 1e-3) killDir = [dx / len, 0, dz / len];
+        }
+        this.weapons.spawnKillBurst([victim.x, victim.y + vy, victim.z], m.victim, killDir);
       }
     }
     if (m.killer === this.localId) this.audio.kill();
@@ -2029,7 +2045,7 @@ export class Game {
       this.loadingHidden = true;
       this.hud.hideLoading();
     }
-    this.audio.updateAmbient();
+    this.audio.updateAmbient(this.joined && !this.matchOver);
 
     if (!this.joined) {
       this.menuCamera(dt);

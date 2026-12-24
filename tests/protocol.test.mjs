@@ -156,8 +156,8 @@ test('WebSocket protokolü: katılım, hareket, ateş, şarjör, araç ve sohbet
   assert.equal(welcome.you.ammo, 12);
   assert.equal(welcome.zones.length, 7);
   assert.ok(welcome.vehicles.length >= 35);
-  assert.equal(welcome.players.length, 20);
-  assert.equal(welcome.players.filter((p) => p.bot).length, 19);
+  assert.equal(welcome.players.length, 24);
+  assert.equal(welcome.players.filter((p) => p.bot).length, 23);
 
   const personal = welcome.vehicles.find((v) => v.personal);
   assert.ok(personal, 'Tabanca seçen oyuncunun kişisel scooterı doğmalı');
@@ -256,9 +256,9 @@ test('WebSocket protokolü: katılım, hareket, ateş, şarjör, araç ve sohbet
 
   const statusAfter = await (await fetch(`${HTTP_URL}/api/status`)).json();
   assert.equal(statusAfter.online, 1);
-  assert.equal(statusAfter.bots, 19);
-  assert.equal(statusAfter.teams.blue, 10);
-  assert.equal(statusAfter.teams.red, 10);
+  assert.equal(statusAfter.bots, 23);
+  assert.equal(statusAfter.teams.blue, 12);
+  assert.equal(statusAfter.teams.red, 12);
   assert.ok(statusAfter.botTelemetry && statusAfter.botTelemetry.byTeam.red, 'Bot telemetrisi durum yanıtında olmalı');
 
   // HTTP oran sınırı: tek kaynaktan saniyede 240 üstü istek 429 almalı.

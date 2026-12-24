@@ -398,6 +398,31 @@ export const STRUCTURES = [];
         const wz = z - ox * sin;
         pushCollider(`${structure.id}_h${idx}`, type, wx, y, wz, 2.85, h, 2.75);
       }
+    } else if (type === 'fort') {
+      // Taş kale / burç (Redcoats tarzı): 4 köşe kulesi ve kalın sur duvarları;
+      // ön (+Z) kemerli ana kapı ve iç avlu tamamen yürünebilir ve açıktır.
+      const pushLocal = (suffix, lx, lz, cr, ch, rayR = cr * 0.96) => {
+        const wx = x + (lx * cos + lz * sin) * scale;
+        const wz = z + (-lx * sin + lz * cos) * scale;
+        pushCollider(`${structure.id}_${suffix}`, type, wx, y, wz, cr * scale, ch * scale, rayR * scale);
+      };
+      // 4 yuvarlak köşe kulesi
+      let tIdx = 0;
+      for (const [lx, lz] of [[-4.5, -3.8], [4.5, -3.8], [-4.5, 3.8], [4.5, 3.8]]) {
+        pushLocal(`t${tIdx++}`, lx, lz, 1.65, 6.2);
+      }
+      // Yan sur duvarları
+      for (const [idx, lz] of [-1.3, 1.3].entries()) {
+        pushLocal(`wl${idx}`, -4.5, lz, 1.0, 4.6);
+        pushLocal(`wr${idx}`, 4.5, lz, 1.0, 4.6);
+      }
+      // Arka sur duvarı
+      for (const [idx, lx] of [-2.2, 0, 2.2].entries()) {
+        pushLocal(`wb${idx}`, lx, -3.8, 1.15, 4.6);
+      }
+      // Ön sur duvarları (ortada 3.1m genişliğinde açık kemerli ana kapı)
+      pushLocal('wf0', -2.55, 3.8, 1.0, 4.6);
+      pushLocal('wf1', 2.55, 3.8, 1.0, 4.6);
     } else if (type === 'bunker') {
       // Askeri beton korugan
       pushCollider(structure.id, type, x, y, z, r, h, r * 0.95);
@@ -414,8 +439,8 @@ export const STRUCTURES = [];
     return structure;
   };
 
-  // Komuta üsleri (Tahkimatlı Askeri Karargahlar)
-  add('red_hq', 'bunker', -10, -8, 0.5, 4.4, 4.2, 1);
+  // Komuta üsleri (Tepe Taş Kaleleri & Tahkimatlı Karargahlar)
+  add('red_hq', 'fort', -11, -9, 0.88, 0, 6.2, 1.05);
   add('red_hq', 'tower', 14, 11, 0.4, 2.2, 9, 1);
   add('red_hq', 'tent', -14, 10, 0.3, 3.1, 2.8, 1.1);
   add('red_hq', 'tent', 11, -12, -0.4, 3.1, 2.8, 1.1);
@@ -424,9 +449,9 @@ export const STRUCTURES = [];
   add('red_hq', 'crate', 3, 15, 0.2, 0.85, 1.2, 1);
   add('red_hq', 'crate', 4.7, 15.6, 0.7, 0.85, 1.2, 1);
   add('red_hq', 'crate', 3.8, 16.7, 0.1, 0.85, 1.2, 1);
-  add('red_hq', 'sandbag', -5, -14, 0, 0, 0.9, 1);
+  add('red_hq', 'sandbag', -3, -15, 0, 0, 0.9, 1);
 
-  add('blue_hq', 'bunker', 10, 8, -2.6, 4.4, 4.2, 1);
+  add('blue_hq', 'fort', 11, 9, -2.26, 0, 6.2, 1.05);
   add('blue_hq', 'tower', -14, -11, 0.4, 2.2, 9, 1);
   add('blue_hq', 'tent', 14, -10, 0.3, 3.1, 2.8, 1.1);
   add('blue_hq', 'tent', -11, 12, -0.4, 3.1, 2.8, 1.1);
@@ -435,7 +460,7 @@ export const STRUCTURES = [];
   add('blue_hq', 'crate', -3, -15, 0.2, 0.85, 1.2, 1);
   add('blue_hq', 'crate', -4.7, -15.6, 0.7, 0.85, 1.2, 1);
   add('blue_hq', 'crate', -3.8, -16.7, 0.1, 0.85, 1.2, 1);
-  add('blue_hq', 'sandbag', 5, 14, Math.PI, 0, 0.9, 1);
+  add('blue_hq', 'sandbag', 3, 15, Math.PI, 0, 0.9, 1);
 
   // Balıkçı köyü (Tahkimatlı Yerleşim Üssü)
   add('village', 'house', -14, -7, 0.25, 4.2, 4.2, 1);
@@ -457,13 +482,13 @@ export const STRUCTURES = [];
   add('farm', 'crate', -5.5, -12.4, 0.2, 0.85, 1.2, 1);
   add('farm', 'hay', 16, 8, 0.5, 0, 0, 1);
 
-  // Gözetleme tepesi (Radar & Hava Savunma Üssü)
-  add('hill', 'bunker', -11, 9, -0.4, 4.2, 4.0, 1);
+  // Gözetleme tepesi (Merkez Taş Kale & Gözetleme Kalesi)
+  add('hill', 'fort', -12, 10, 2.25, 0, 6.2, 1.05);
   add('hill', 'tower', 9, 8, 0.2, 2.2, 9.5, 1);
   add('hill', 'radio', -9, -8, 0.3, 0.55, 7, 1);
   add('hill', 'hesco', 0, -16, 0, 1.1, 2.1, 1);
   add('hill', 'hesco', 16, -2, 1.5, 1.1, 2.1, 1);
-  add('hill', 'crate', -3, 10, 0.1, 0.85, 1.2, 1);
+  add('hill', 'crate', -2, 12, 0.1, 0.85, 1.2, 1);
   add('hill', 'sandbag', 11, -7, 0, 0, 0.9, 1);
 
   // Fener (Kuzey Deniz Gözetleme Üssü)
