@@ -163,6 +163,7 @@ export class HUD {
       capNote: $('capNote'),
       crosshair: $('crosshair'),
       hitmarker: $('hitmarker'),
+      hitText: $('hitText'),
       scope: $('scope'),
       scopeReadout: $('scopeReadout'),
       touchWeaponBtn: $('touchWeaponBtn'),
@@ -1631,14 +1632,25 @@ export class HUD {
     setTimeout(() => item.remove(), 11000);
   }
 
-  showHitmark(head = false, kill = false, blocked = false) {
+  showHitmark(head = false, kill = false, blocked = false, amount = 0) {
     this.el.hitmarker.classList.remove('show', 'head', 'kill', 'blocked');
     void this.el.hitmarker.offsetWidth;
     if (head) this.el.hitmarker.classList.add('head');
     if (kill) this.el.hitmarker.classList.add('kill');
     if (blocked) this.el.hitmarker.classList.add('blocked');
+    if (this.el.hitText) {
+      if (blocked) {
+        this.el.hitText.textContent = 'KORUMA';
+      } else if (kill) {
+        this.el.hitText.textContent = head ? `KAFA · ÖLDÜRÜLDÜ` : `ÖLDÜRÜLDÜ`;
+      } else if (head) {
+        this.el.hitText.textContent = amount > 0 ? `KAFA -${amount}` : 'KAFA';
+      } else {
+        this.el.hitText.textContent = amount > 0 ? `-${amount}` : 'İSABET';
+      }
+    }
     this.el.hitmarker.classList.add('show');
-    this.hitTimer = kill ? 0.35 : 0.16;
+    this.hitTimer = kill ? 0.55 : head ? 0.36 : 0.28;
   }
 
   showDamage(amount, dir, yaw) {

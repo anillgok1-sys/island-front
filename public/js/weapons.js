@@ -5,6 +5,10 @@ import { heightAt, terrainRay, rayObstacle } from '/shared/map.js';
 import { clamp } from '/shared/config.js';
 import { markReflective } from './ssr-lite.js';
 
+const _tmpOrigin = new THREE.Vector3();
+const _tmpEnd = new THREE.Vector3();
+const _tmpMuzzle = new THREE.Vector3();
+
 const GUN_MAT = {
   metal: new THREE.MeshStandardMaterial({ color: 0x7c878e, roughness: 0.38, metalness: 0.55, flatShading: true, emissive: 0x20272b, emissiveIntensity: 0.45 }),
   dark: new THREE.MeshStandardMaterial({ color: 0x2f363a, roughness: 0.62, metalness: 0.28, flatShading: true, emissive: 0x121618, emissiveIntensity: 0.4 }),
@@ -270,8 +274,8 @@ export class WeaponSystem {
 
   muzzleWorld() {
     const m = this.models[this.current];
-    if (!m) return this.camera.position.clone();
-    return m.muzzle.getWorldPosition(new THREE.Vector3());
+    if (!m) return _tmpMuzzle.copy(this.camera.position);
+    return m.muzzle.getWorldPosition(_tmpMuzzle);
   }
 
   localShot(weaponId, dir, origin, hitPoints, hitType = 'world') {
@@ -294,7 +298,7 @@ export class WeaponSystem {
     // 3. şahıs / dürbünde gizli 1. şahıs namlusunu kullanma (kamera önünde dev beyaz top oluşmasın).
     const muzzle = this.root.visible && !this.scoped
       ? this.muzzleWorld()
-      : new THREE.Vector3(origin.x + dir.x * 0.75, origin.y + dir.y * 0.75 - 0.14, origin.z + dir.z * 0.75);
+      : _tmpMuzzle.set(origin.x + dir.x * 0.75, origin.y + dir.y * 0.75 - 0.14, origin.z + dir.z * 0.75);
     if (!this.scoped) this.showFlash(muzzle);
     const list = Array.isArray(hitPoints) ? hitPoints : [hitPoints || { point: this.traceVisual(origin, dir, w.range), type: hitType }];
     for (const item of list) {
@@ -308,24 +312,24 @@ export class WeaponSystem {
 
   remoteShot(msg) {
     const w = weaponFor(msg.w);
-    const origin = new THREE.Vector3(msg.o[0], msg.o[1], msg.o[2]);
-    const dist = this.camera.position.distanceTo(origin);
+    _tmpOrigin.set(msg.o[0], msg.o[1], msg.o[2]);
+    const dist = this.camera.position.distanceTo(_tmpOrigin);
     this.audio.shot(w.audio, dist);
     if (w.melee) {
       for (const e of msg.e || []) {
-        const end = new THREE.Vector3(e[0], e[1], e[2]);
+        _tmpEnd.set(e[0], e[1], e[2]);
         if (msg.hit === 'player' || msg.hit === 'world') {
-          this.spawnImpact(end, msg.hit === 'player' ? 'player' : 'world');
+          this.spawnImpact(_tmpEnd, msg.hit === 'player' ? 'player' : 'world');
         }
       }
       return;
     }
-    if (dist < 80) this.showFlash(origin);
+    if (dist < 80) this.showFlash(_tmpOrigin);
     for (const e of msg.e || []) {
-      const end = new THREE.Vector3(e[0], e[1], e[2]);
-      this.spawnTracer(origin, end);
+      _tmpEnd.set(e[0], e[1], e[2]);
+      this.spawnTracer(_tmpOrigin, _tmpEnd);
       if (msg.hit === 'player' || msg.hit === 'world') {
-        this.spawnImpact(end, msg.hit === 'player' ? 'player' : 'world');
+        this.spawnImpact(_tmpEnd, msg.hit === 'player' ? 'player' : 'world');
       }
     }
   }

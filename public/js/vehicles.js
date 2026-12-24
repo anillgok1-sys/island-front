@@ -637,10 +637,12 @@ export class VehicleSystem {
     }
   }
 
-  update(dt, input, player, camera, localVehicleId) {
+  update(dt, input, player, camera, localVehicleId, scoped = false) {
     this.time += dt;
     const controlled = this.controlledId ? this.models.get(this.controlledId) : null;
     const camPos = camera ? camera.position : null;
+    // Normal bakışta 260m, dürbün açıkken 650m culling (draw call ve iGPU ısınmasını ciddi azaltır).
+    const maxVisD2 = scoped ? 650 * 650 : 260 * 260;
     for (const m of this.models.values()) {
       if (m === controlled && player && player.seat === 0) {
         m.group.visible = true;
@@ -663,8 +665,7 @@ export class VehicleSystem {
         const dx = m.group.position.x - camPos.x;
         const dz = m.group.position.z - camPos.z;
         const d2 = dx * dx + dz * dz;
-        // 650m dışındaki araçları gizle (keskin nişancı menziliyle uyumlu); 90m dışındakilerin gölgesini kapat.
-        m.group.visible = d2 < 650 * 650;
+        m.group.visible = d2 < maxVisD2;
         const wantShadow = d2 < 90 * 90;
         if (m.shadowOn !== wantShadow) {
           m.shadowOn = wantShadow;

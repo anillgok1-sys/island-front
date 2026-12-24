@@ -809,8 +809,10 @@ export class CharacterManager {
     if (ch) ch.triggerAttack();
   }
 
-  update(players, localId, dt, localThirdPersonState = null, camPos = null) {
+  update(players, localId, dt, localThirdPersonState = null, camPos = null, scoped = false) {
     const seen = new Set();
+    // Normal bakışta 300m, dürbün açıkken 680m culling (normal oyunda draw call'ları 3x düşürür).
+    const maxVisD2 = scoped ? 680 * 680 : 300 * 300;
     for (const p of players) {
       if (p.id === localId) continue;
       seen.add(p.id);
@@ -823,7 +825,7 @@ export class CharacterManager {
         const dx = p.x - camPos.x;
         const dz = p.z - camPos.z;
         const d2 = dx * dx + dz * dz;
-        if (d2 > 680 * 680) {
+        if (d2 > maxVisD2) {
           ch.root.visible = false;
           continue;
         }

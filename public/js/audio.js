@@ -9,6 +9,7 @@ export class AudioSystem {
     this.engine = null;
     this.ambientStarted = false;
     this.nextGull = 0;
+    this.lastRemoteShotAt = 0;
   }
 
   init() {
@@ -63,6 +64,13 @@ export class AudioSystem {
     gain.gain.setValueAtTime(gainValue, t);
     gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
     src.connect(filter).connect(gain).connect(this.master);
+    src.onended = () => {
+      try {
+        src.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+      } catch { /* yoksay */ }
+    };
     src.start(t);
     src.stop(t + duration + 0.02);
   }
@@ -78,14 +86,26 @@ export class AudioSystem {
     gain.gain.setValueAtTime(gainValue, t);
     gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
     osc.connect(gain).connect(this.master);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch { /* yoksay */ }
+    };
     osc.start(t);
     osc.stop(t + duration + 0.02);
   }
 
   shot(type, distance = 0) {
-    if (!this.ctx || this.muted || distance >= 260) return;
-    const vol = Math.max(0, 1 - distance / 260);
-    if (vol <= 0.01) return;
+    if (!this.ctx || this.muted || distance >= 165) return;
+    if (distance > 0) {
+      // 19 botun aynı anda ses düğümü biriktirip 1-2 dk sonra takılma üretmesini önle.
+      const now = performance.now();
+      if (now - this.lastRemoteShotAt < 50) return;
+      this.lastRemoteShotAt = now;
+    }
+    const vol = Math.max(0, 1 - distance / 165);
+    if (vol <= 0.02) return;
     if (type === 'pistol') {
       this.noiseBurst(0.09, 0.32 * vol, 'bandpass', 1500, 0.8);
       this.tone(150, 0.08, 0.16 * vol, 'square', 60);
@@ -119,13 +139,19 @@ export class AudioSystem {
   }
 
   hit(head = false) {
-    this.tone(head ? 1500 : 1050, 0.05, 0.08, 'square');
-    if (head) this.tone(2100, 0.05, 0.06, 'square', null, 0.04);
+    // Silah sesinin altında kaybolmayan net isabet sesi (+18ms gecikme ile ayrışır).
+    if (head) {
+      this.tone(1850, 0.075, 0.30, 'triangle', 1200, 0.015);
+      this.tone(2750, 0.085, 0.24, 'sine', 2200, 0.035);
+    } else {
+      this.noiseBurst(0.045, 0.26, 'bandpass', 2400, 1.8, 0.015);
+      this.tone(980, 0.055, 0.24, 'triangle', 540, 0.018);
+    }
   }
 
   kill() {
-    this.tone(880, 0.07, 0.08, 'square');
-    this.tone(1320, 0.1, 0.07, 'square', null, 0.06);
+    this.tone(920, 0.09, 0.26, 'triangle', 1100, 0.02);
+    this.tone(1480, 0.14, 0.28, 'sine', 1650, 0.085);
   }
 
   hurt() {

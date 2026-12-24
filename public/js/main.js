@@ -851,7 +851,7 @@ export class Game {
 
   onHitmark(m) {
     const blocked = !!m.protected;
-    this.hud.showHitmark(!!m.head && !blocked, !!m.kill, blocked);
+    this.hud.showHitmark(!!m.head && !blocked, !!m.kill, blocked, m.amount || 0);
     if (!blocked) this.audio.hit(!!m.head);
   }
 
@@ -1532,7 +1532,7 @@ export class Game {
     state.z = this.localPos.z;
     state.yaw = this.yaw;
     state.seat = this.seat;
-    this.vehicles.update(dt, canControl ? this.input : this.idleInput, state, this.camera, this.inVehicle);
+    this.vehicles.update(dt, canControl ? this.input : this.idleInput, state, this.camera, this.inVehicle, this.scoped);
 
     if (!this.inVehicle) return;
     if (this.seat === 0) {
@@ -1664,9 +1664,11 @@ export class Game {
     this.attackPulse = 1.0;
     this.characters.triggerAttack(this.localId);
 
-    this.pitch = clamp(this.pitch + weapon.recoil * 0.5, -1.42, 1.42);
-    this.recoilPitch += weapon.recoil * 0.6;
-    this.recoilYaw += (Math.random() - 0.5) * weapon.recoil * 0.6;
+    const pitchMul = this.scoped ? 0.18 : 0.5;
+    const kickMul = this.scoped ? 0.42 : 0.6;
+    this.pitch = clamp(this.pitch + weapon.recoil * pitchMul, -1.42, 1.42);
+    this.recoilPitch += weapon.recoil * kickMul;
+    this.recoilYaw += (Math.random() - 0.5) * weapon.recoil * kickMul;
     if (!weapon.melee) {
       this.you.ammo = Math.max(0, this.you.ammo - 1);
       if (this.you.slots && this.you.slots[this.weaponId]) {
@@ -2061,7 +2063,7 @@ export class Game {
         attackPulse: this.attackPulse,
       } : null;
       this.attackPulse = 0;
-      this.characters.update(this.snapshot.players, this.localId, dt, local3PState, this.camera.position);
+      this.characters.update(this.snapshot.players, this.localId, dt, local3PState, this.camera.position, this.scoped);
     }
 
     if (this.characters.localRider) {

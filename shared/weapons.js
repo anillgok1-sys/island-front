@@ -83,7 +83,7 @@ export const WEAPONS = {
     spreadHip: 0.06,
     spreadAim: 0.0004,
     spreadMove: 0.08,
-    recoil: 0.11,
+    recoil: 0.028,
     range: 650,
     falloffStart: 300,
     falloffEnd: 650,
